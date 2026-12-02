@@ -172,13 +172,13 @@ final class KindeAgentClient
         if ($tokens === null) {
             return;
         }
-        $metadata = $this->discover();
-        if (!empty($metadata['revocation_endpoint'])) {
-            try {
+        try {
+            $metadata = $this->discover();
+            if (!empty($metadata['revocation_endpoint'])) {
                 $this->oauth->revoke($metadata, $tokens);
-            } catch (AgentAuthException $e) {
-                // Local state is already cleared; nothing else to do.
             }
+        } catch (AgentAuthException $e) {
+            // Local state is already cleared; nothing else to do.
         }
     }
 

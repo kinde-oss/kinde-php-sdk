@@ -79,7 +79,11 @@ final class IntrospectionTokenVerifier implements TokenVerifier
             return KindeAuthContext::unavailable('Introspection returned a response that is not a JSON object.');
         }
 
-        if (($body['active'] ?? false) !== true) {
+        if (!isset($body['active']) || !is_bool($body['active'])) {
+            return KindeAuthContext::unavailable('Introspection returned a response without a boolean active field.');
+        }
+
+        if (!$body['active']) {
             return KindeAuthContext::invalid('The token is not active (expired or revoked).');
         }
 

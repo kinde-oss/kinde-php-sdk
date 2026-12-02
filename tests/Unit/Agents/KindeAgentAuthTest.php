@@ -72,6 +72,49 @@ class KindeAgentAuthTest extends TestCase
         $this->assertStringContainsString('error="invalid_token"', $auth->challengeHeaders($context)['WWW-Authenticate']);
     }
 
+    public function testMalformedIntrospectionActiveFieldIsUnavailable(): void
+    {
+        foreach ([[], ['active' => null], ['active' => 'false'], ['active' => 1]] as $body) {
+            $auth = $this->auth([self::json($body)]);
+            $context = $auth->verifyToken(self::token());
+
+            $this->assertSame(503, KindeAgentAuth::statusCode($context));
+            $this->assertArrayNotHasKey('WWW-Authenticate', $auth->challengeHeaders($context));
+        }
+    }
+
+    public function testOptionsReadFrameworkAndProcessEnvironment(): void
+    {
+        $names = ['KINDE_DOMAIN', 'KINDE_AGENTS_CLIENT_ID', 'KINDE_AGENTS_RESOURCE_URL', 'KINDE_AGENTS_CLIENT_SECRET', 'KINDE_AGENTS_VERIFICATION', 'KINDE_AGENTS_SCOPES', 'KINDE_AGENTS_RESOURCE_NAME'];
+        $originalEnv = $_ENV;
+        $originalServer = $_SERVER;
+        $originalProcess = [];
+        foreach ($names as $name) {
+            $originalProcess[$name] = getenv($name);
+            unset($_ENV[$name], $_SERVER[$name]);
+            putenv($name);
+        }
+
+        try {
+            putenv('KINDE_DOMAIN=https://process.kinde.com');
+            $_ENV['KINDE_DOMAIN'] = 'https://dotenv.kinde.com';
+            $_SERVER['KINDE_DOMAIN'] = 'https://server.kinde.com';
+            $_SERVER['KINDE_AGENTS_CLIENT_ID'] = 'server-client';
+            putenv('KINDE_AGENTS_RESOURCE_URL=https://api.example.com/mcp');
+
+            $options = KindeAgentAuthOptions::fromEnvironment();
+            $this->assertSame('https://dotenv.kinde.com', $options->getDomain());
+            $this->assertSame('server-client', $options->getClientId());
+            $this->assertSame('https://api.example.com/mcp', $options->getResourceUrl());
+        } finally {
+            $_ENV = $originalEnv;
+            $_SERVER = $originalServer;
+            foreach ($originalProcess as $name => $value) {
+                putenv($value === false ? $name : $name . '=' . $value);
+            }
+        }
+    }
+
     public function testIntrospectedTokenForAnotherResourceIsInvalid(): void
     {
         $auth = $this->auth([self::json(['active' => true, 'aud' => ['https://other.example.com/mcp']])]);

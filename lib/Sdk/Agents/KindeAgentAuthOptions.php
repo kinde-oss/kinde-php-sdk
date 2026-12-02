@@ -96,12 +96,13 @@ final class KindeAgentAuthOptions
      * Builds options from KINDE_DOMAIN, KINDE_AGENTS_CLIENT_ID, KINDE_AGENTS_CLIENT_SECRET,
      * KINDE_AGENTS_RESOURCE_URL, KINDE_AGENTS_VERIFICATION, KINDE_AGENTS_SCOPES and
      * KINDE_AGENTS_RESOURCE_NAME.
+     * Values are read from $_ENV, then $_SERVER, then the process environment.
      */
     public static function fromEnvironment(): self
     {
         $env = static function (string $name): ?string {
-            $value = getenv($name);
-            return $value === false || $value === '' ? null : $value;
+            $value = $_ENV[$name] ?? $_SERVER[$name] ?? getenv($name);
+            return !is_string($value) || $value === '' ? null : $value;
         };
 
         return self::fromArray([

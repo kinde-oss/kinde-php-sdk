@@ -279,6 +279,17 @@ class KindeAgentClientTest extends TestCase
         $this->assertNull($client->getTokens());
     }
 
+    public function testDisconnectClearsTokensWhenDiscoveryFails(): void
+    {
+        $client = $this->client([self::serverMetadata(), self::tokens()], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+        $client = $this->client([new Response(503)], ['cimd_client_id' => self::CIMD]);
+
+        $client->disconnect();
+
+        $this->assertNull($client->getTokens());
+    }
+
     public function testClientMetadataDocumentRules(): void
     {
         $document = ClientMetadataDocument::build(self::CIMD, 'Agent', ['https://agent.example.com/callback', 'http://127.0.0.1:8765/callback']);
