@@ -157,11 +157,11 @@ class KindeAgentAuthTest extends TestCase
         $verifier = new JwtTokenVerifier($options, $this->http([self::json(['keys' => []]), self::json(self::$jwks)]));
         $this->assertSame(KindeAuthContext::INVALID_TOKEN, $verifier->verify(self::token())->getFailureKind());
 
-        $lastFetch = new \ReflectionProperty(JwtTokenVerifier::class, 'lastFetch');
+        $lastAttempt = new \ReflectionProperty(JwtTokenVerifier::class, 'lastAttempt');
         if (PHP_VERSION_ID < 80100) {
-            $lastFetch->setAccessible(true);
+            $lastAttempt->setAccessible(true);
         }
-        $lastFetch->setValue($verifier, time() - 120);
+        $lastAttempt->setValue($verifier, time() - 120);
 
         $this->assertTrue($verifier->verify(self::token())->isAuthenticated());
         $this->assertCount(2, $this->history);
@@ -238,5 +238,57 @@ class KindeAgentAuthTest extends TestCase
 
         $this->expectException(\RuntimeException::class);
         $auth->revokeToken('tok');
+    }
+
+    public function testInitialJwksFetchFailureIsUnavailableAndThrottled(): void
+    {
+        $options = new KindeAgentAuthOptions('https://acme.kinde.com', 'agent-app', 'https://api.example.com/mcp', null, KindeAgentAuthOptions::VERIFY_JWT);
+        $request = new Request('GET', 'https://acme.kinde.com/.well-known/jwks');
+        $verifier = new JwtTokenVerifier($options, $this->http([new ConnectException('offline', $request)]));
+
+        $this->assertSame(KindeAuthContext::UNAVAILABLE, $verifier->verify(self::token())->getFailureKind());
+        $this->assertSame(KindeAuthContext::UNAVAILABLE, $verifier->verify(self::token())->getFailureKind());
+        $this->assertCount(1, $this->history);
+    }
+
+    public function testUnknownKeyRefreshFailureIsUnavailableAndThrottled(): void
+    {
+        self::keys();
+        $options = new KindeAgentAuthOptions('https://acme.kinde.com', 'agent-app', 'https://api.example.com/mcp', null, KindeAgentAuthOptions::VERIFY_JWT);
+        $request = new Request('GET', 'https://acme.kinde.com/.well-known/jwks');
+        $verifier = new JwtTokenVerifier($options, $this->http([self::json(self::$jwks), new ConnectException('offline', $request)]));
+
+        $this->assertTrue($verifier->verify(self::token())->isAuthenticated());
+        $this->ageJwtVerifier($verifier, 120, 0);
+
+        $this->assertSame(KindeAuthContext::UNAVAILABLE, $verifier->verify(self::token([], 'kid-2'))->getFailureKind());
+        $this->assertSame(KindeAuthContext::UNAVAILABLE, $verifier->verify(self::token([], 'kid-2'))->getFailureKind());
+        $this->assertCount(2, $this->history);
+    }
+
+    public function testExpiredJwksAreUnavailableWhenRefreshFails(): void
+    {
+        self::keys();
+        $options = new KindeAgentAuthOptions('https://acme.kinde.com', 'agent-app', 'https://api.example.com/mcp', null, KindeAgentAuthOptions::VERIFY_JWT);
+        $request = new Request('GET', 'https://acme.kinde.com/.well-known/jwks');
+        $verifier = new JwtTokenVerifier($options, $this->http([self::json(self::$jwks), new ConnectException('offline', $request)]));
+
+        $this->assertTrue($verifier->verify(self::token())->isAuthenticated());
+        $this->ageJwtVerifier($verifier, 120, 3601);
+
+        $this->assertSame(KindeAuthContext::UNAVAILABLE, $verifier->verify(self::token())->getFailureKind());
+        $this->assertSame(KindeAuthContext::UNAVAILABLE, $verifier->verify(self::token())->getFailureKind());
+        $this->assertCount(2, $this->history);
+    }
+
+    private function ageJwtVerifier(JwtTokenVerifier $verifier, int $attemptAge, int $successAge): void
+    {
+        foreach (['lastAttempt' => $attemptAge, 'lastSuccess' => $successAge] as $property => $age) {
+            $timestamp = new \ReflectionProperty(JwtTokenVerifier::class, $property);
+            if (PHP_VERSION_ID < 80100) {
+                $timestamp->setAccessible(true);
+            }
+            $timestamp->setValue($verifier, time() - $age);
+        }
     }
 }

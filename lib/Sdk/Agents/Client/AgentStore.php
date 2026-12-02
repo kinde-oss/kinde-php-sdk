@@ -13,4 +13,13 @@ interface AgentStore
     public function set(string $key, string $value): void;
 
     public function remove(string $key): void;
+
+    /**
+     * Runs the callback while holding an exclusive lock shared by all processes using this store.
+     * The lock must cover the callback's reads and writes to keep token refresh and disconnect atomic.
+     *
+     * @param callable(): mixed $callback
+     * @return mixed
+     */
+    public function withLock(string $key, callable $callback);
 }

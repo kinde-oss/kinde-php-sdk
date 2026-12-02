@@ -4,15 +4,23 @@ namespace Kinde\KindeSDK\Frameworks\Symfony;
 
 use Kinde\KindeSDK\Sdk\Agents\KindeAgentAuth;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
-use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Routing\Annotation\Route as AnnotationRoute;
+use Symfony\Component\Routing\Attribute\Route as AttributeRoute;
+
+$routeAlias = __NAMESPACE__ . '\\Route';
+if (!class_exists($routeAlias, false)) {
+    class_alias(class_exists(AttributeRoute::class) ? AttributeRoute::class : AnnotationRoute::class, $routeAlias);
+}
 
 /**
  * Serves the discovery documents agents read to find Kinde: the protected resource metadata
  * (RFC 9728) and a mirror of the authorization server metadata (RFC 8414). Symfony 6.2+.
  */
+#[AsController]
 final class KindeAgentMetadataController
 {
     private KindeAgentAuth $auth;

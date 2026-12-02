@@ -4,6 +4,7 @@ namespace Kinde\KindeSDK\Tests\Unit\Agents;
 
 use GuzzleHttp\Psr7\Response;
 use Kinde\KindeSDK\Sdk\Agents\Client\AgentAuthException;
+use Kinde\KindeSDK\Sdk\Agents\Client\AgentHttp;
 use Kinde\KindeSDK\Sdk\Agents\Client\AgentOAuth;
 use Kinde\KindeSDK\Sdk\Agents\Client\AgentStore;
 use Kinde\KindeSDK\Sdk\Agents\Client\ClientMetadataDocument;
@@ -39,6 +40,11 @@ class KindeAgentClientTest extends TestCase
             {
                 unset($this->data[$key]);
             }
+
+            public function withLock(string $key, callable $callback)
+            {
+                return $callback();
+            }
         };
     }
 
@@ -67,6 +73,7 @@ class KindeAgentClientTest extends TestCase
             'agent_application_id' => 'agent-app',
             'redirect_uri' => 'http://127.0.0.1:8765/callback',
             'resource_url' => 'https://api.example.com/mcp',
+            'allow_private_networks' => true,
         ]), $this->store, $this->http($responses));
     }
 
@@ -96,7 +103,7 @@ class KindeAgentClientTest extends TestCase
             new Response(404),
             self::json(['resource' => 'https://api.example.com', 'authorization_servers' => [self::ISSUER], 'scopes_supported' => ['offline', 'openid']]),
             self::serverMetadata(),
-        ]));
+        ]), true);
 
         $discovery = $oauth->discoverFromResource('https://api.example.com/mcp');
 
@@ -108,7 +115,7 @@ class KindeAgentClientTest extends TestCase
 
     public function testDiscoveryRejectsMetadataForAnotherResource(): void
     {
-        $oauth = new AgentOAuth($this->http([self::json(['resource' => 'https://api.example.com/other', 'authorization_servers' => [self::ISSUER]])]));
+        $oauth = new AgentOAuth($this->http([self::json(['resource' => 'https://api.example.com/other', 'authorization_servers' => [self::ISSUER]])]), true);
 
         try {
             $oauth->discoverFromResource('https://api.example.com/mcp', 'Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp"');
@@ -126,7 +133,7 @@ class KindeAgentClientTest extends TestCase
         ];
         foreach ($cases as $code => $response) {
             try {
-                (new AgentOAuth($this->http([$response])))->discoverKinde('https://acme.kinde.com', 'agent-app');
+                (new AgentOAuth($this->http([$response]), true))->discoverKinde('https://acme.kinde.com', 'agent-app');
                 $this->fail("Expected {$code}");
             } catch (AgentAuthException $e) {
                 $this->assertSame($code, $e->getErrorCode());
@@ -286,5 +293,117 @@ class KindeAgentClientTest extends TestCase
                 $this->assertSame('invalid_client_metadata', $e->getErrorCode(), $name);
             }
         }
+    }
+
+    public function testDisconnectClearsAnOutstandingCallback(): void
+    {
+        $client = $this->client([self::serverMetadata()], ['cimd_client_id' => self::CIMD]);
+        $request = $client->createAuthorizationRequest();
+
+        $client->disconnect();
+
+        try {
+            $client->handleCallback(['state' => $request->state, 'code' => 'code-1']);
+            $this->fail('callback survived disconnect');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('invalid_state', $e->getErrorCode());
+        }
+        $this->assertNull($client->getTokens());
+        $this->assertCount(1, $this->history);
+    }
+
+    public function testRejectedOldRegistrationDoesNotDeleteNewRegistration(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(['client_id_metadata_document_supported' => false]),
+            self::json(['client_id' => 'dcr-1', 'client_secret' => 's', 'client_secret_expires_at' => 0], 201),
+            self::tokens(),
+            self::json(['error' => 'invalid_client'], 401),
+        ]);
+        $this->signIn($client);
+
+        $registrationKey = 'kinde-agent:registration:' . sha1(self::ISSUER . "\n" . 'http://127.0.0.1:8765/callback');
+        $this->store->data[$registrationKey] = (string) json_encode([
+            'client_id' => 'dcr-2',
+            'client_secret' => 'new-secret',
+            'client_secret_expires_at' => 0,
+        ]);
+
+        $this->assertNull($client->getAccessToken(true));
+        $this->assertSame('dcr-2', $client->createAuthorizationRequest()->clientId);
+        $this->assertCount(4, $this->history);
+    }
+
+    public function testPostEndpointsRespectThePrivateNetworkSetting(): void
+    {
+        $transport = new AgentHttp($this->http([]));
+        foreach ([
+            static function (AgentHttp $http): void { $http->postForm('https://127.0.0.1/token', ['token' => 'x'], 'token'); },
+            static function (AgentHttp $http): void { $http->postJson('https://127.0.0.1/register', ['client_name' => 'x'], 'register'); },
+        ] as $post) {
+            try {
+                $post($transport);
+                $this->fail('private endpoint accepted');
+            } catch (AgentAuthException $e) {
+                $this->assertSame('private_network_blocked', $e->getErrorCode());
+            }
+        }
+        $this->assertSame([], $this->history);
+
+        $allowed = new AgentHttp($this->http([self::json([]), self::json([])]));
+        $allowed->postForm('https://127.0.0.1/token', ['token' => 'x'], 'token', true);
+        $allowed->postJson('https://127.0.0.1/register', ['client_name' => 'x'], 'register', true);
+        $this->assertCount(2, $this->history);
+    }
+
+    public function testDnsValidationChecksEveryAddressBeforeSending(): void
+    {
+        $transport = new AgentHttp(
+            $this->http([]),
+            10.0,
+            static function (string $host): array { return ['8.8.8.8', '10.0.0.1']; }
+        );
+
+        try {
+            $transport->getJson('https://metadata.example.test/document', 'metadata');
+            $this->fail('mixed public and private DNS answers accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('private_network_blocked', $e->getErrorCode());
+        }
+        $this->assertSame([], $this->history);
+    }
+
+    public function testPublicDnsAddressIsPinnedAndResponseIsStreamed(): void
+    {
+        if (!defined('CURLOPT_RESOLVE')) {
+            $this->markTestSkipped('cURL is required to pin the resolved address.');
+        }
+        $transport = new AgentHttp(
+            $this->http([self::json(['ok' => true])]),
+            10.0,
+            static function (string $host): array { return ['8.8.8.8']; }
+        );
+
+        [$status, $body] = $transport->getJson('https://metadata.example.test/document', 'metadata');
+
+        $this->assertSame(200, $status);
+        $this->assertTrue($body['ok']);
+        $this->assertTrue($this->history[0]['options']['stream']);
+        $this->assertContains('metadata.example.test:443:8.8.8.8', $this->history[0]['options']['curl'][CURLOPT_RESOLVE]);
+        $this->assertTrue($this->history[0]['options']['curl'][CURLOPT_FRESH_CONNECT]);
+    }
+
+    public function testOversizedResponseIsStoppedAfterTheLimit(): void
+    {
+        $response = new Response(200, [], str_repeat('x', 1048577));
+        $transport = new AgentHttp($this->http([$response]));
+
+        try {
+            $transport->getJson('https://metadata.example.test/document', 'metadata', true);
+            $this->fail('oversized response accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('response_too_large', $e->getErrorCode());
+        }
+        $this->assertTrue($this->history[0]['options']['stream']);
     }
 }

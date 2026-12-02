@@ -63,6 +63,7 @@ class KindeAgentAuthFilter implements FilterInterface
 
     public function after(RequestInterface $request, ResponseInterface $response, $arguments = null)
     {
+        self::$context = null;
         return null;
     }
 }

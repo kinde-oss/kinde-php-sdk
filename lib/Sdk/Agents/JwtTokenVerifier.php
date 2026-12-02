@@ -26,7 +26,9 @@ final class JwtTokenVerifier implements TokenVerifier
     private ?CacheInterface $cache;
     /** @var array<string, mixed>|null */
     private ?array $jwks = null;
-    private int $lastFetch = 0;
+    private int $lastAttempt = 0;
+    private int $lastSuccess = 0;
+    private ?bool $lastAttemptSucceeded = null;
 
     public function __construct(KindeAgentAuthOptions $options, ClientInterface $http, ?CacheInterface $cache = null)
     {
@@ -56,9 +58,15 @@ final class JwtTokenVerifier implements TokenVerifier
         }
 
         $jwks = $this->keySet(false);
+        if ($jwks === null) {
+            return KindeAuthContext::unavailable('Could not fetch the JSON Web Key Set from Kinde.');
+        }
         if (!self::hasKey($jwks, $kid)) {
-            // Kinde may have rotated keys since the set was cached.
+            // Kinde may have rotated keys; an outage cannot prove that a new key is invalid.
             $jwks = $this->keySet(true);
+            if ($this->lastAttemptSucceeded === false && time() - $this->lastAttempt < self::REFRESH_INTERVAL) {
+                return KindeAuthContext::unavailable('Could not refresh the JSON Web Key Set from Kinde.');
+            }
         }
         if ($jwks === null) {
             return KindeAuthContext::unavailable('Could not fetch the JSON Web Key Set from Kinde.');
@@ -94,25 +102,46 @@ final class JwtTokenVerifier implements TokenVerifier
     }
 
     /**
-     * Returns the cached key set, fetching it when absent or when $refresh is set. Refetches are
-     * limited to one per REFRESH_INTERVAL so tokens with random kids cannot hammer Kinde; a
-     * failed refetch keeps the previous keys.
+     * Return cached keys, refreshing on rotation or expiry. Recent failures are throttled, while
+     * stale keys are used only until their bounded cache lifetime ends.
      *
      * @return array<string, mixed>|null
      */
     private function keySet(bool $refresh): ?array
     {
         $cacheKey = 'kinde_agent_jwks_' . sha1($this->options->getJwksUrl());
+        $attemptCacheKey = $cacheKey . '_attempt';
+        $now = time();
+
         if ($this->jwks === null && $this->cache !== null) {
             $cached = $this->cache->get($cacheKey);
-            if (is_array($cached) && isset($cached['keys'], $cached['fetched_at'])) {
+            if (is_array($cached) && isset($cached['keys'], $cached['fetched_at']) && is_array($cached['keys'])) {
                 $this->jwks = $cached['keys'];
-                $this->lastFetch = (int) $cached['fetched_at'];
+                $this->lastSuccess = (int) $cached['fetched_at'];
+            }
+            $attempt = $this->cache->get($attemptCacheKey);
+            if (is_array($attempt) && isset($attempt['attempted_at'], $attempt['succeeded'])) {
+                $this->lastAttempt = (int) $attempt['attempted_at'];
+                $this->lastAttemptSucceeded = (bool) $attempt['succeeded'];
+            } elseif ($this->lastSuccess > 0) {
+                $this->lastAttempt = $this->lastSuccess;
+                $this->lastAttemptSucceeded = true;
             }
         }
 
-        if ($this->jwks !== null && (!$refresh || time() - $this->lastFetch < self::REFRESH_INTERVAL)) {
+        if ($this->jwks !== null && $now - $this->lastSuccess >= self::CACHE_TTL) {
+            $refresh = true;
+        }
+        if ($this->jwks !== null && !$refresh) {
             return $this->jwks;
+        }
+        if ($this->lastAttempt > 0 && $now - $this->lastAttempt < self::REFRESH_INTERVAL) {
+            return $this->lastSuccess > 0 && $now - $this->lastSuccess < self::CACHE_TTL ? $this->jwks : null;
+        }
+
+        $this->lastAttempt = $now;
+        if ($this->cache !== null) {
+            $this->cache->set($attemptCacheKey, ['attempted_at' => $now, 'succeeded' => false], self::REFRESH_INTERVAL);
         }
 
         try {
@@ -127,15 +156,22 @@ final class JwtTokenVerifier implements TokenVerifier
             $body = null;
         }
 
-        $this->lastFetch = time();
         if (is_array($body) && isset($body['keys']) && is_array($body['keys'])) {
             $this->jwks = $body;
-        }
-        if ($this->cache !== null && $this->jwks !== null) {
-            $this->cache->set($cacheKey, ['keys' => $this->jwks, 'fetched_at' => $this->lastFetch], self::CACHE_TTL);
+            $this->lastSuccess = time();
+            $this->lastAttemptSucceeded = true;
+            if ($this->cache !== null) {
+                $this->cache->set($cacheKey, ['keys' => $this->jwks, 'fetched_at' => $this->lastSuccess], self::CACHE_TTL);
+                $this->cache->set($attemptCacheKey, ['attempted_at' => $this->lastAttempt, 'succeeded' => true], self::REFRESH_INTERVAL);
+            }
+            return $this->jwks;
         }
 
-        return $this->jwks;
+        $this->lastAttemptSucceeded = false;
+        if ($this->cache !== null) {
+            $this->cache->set($attemptCacheKey, ['attempted_at' => $this->lastAttempt, 'succeeded' => false], self::REFRESH_INTERVAL);
+        }
+        return $this->lastSuccess > 0 && time() - $this->lastSuccess < self::CACHE_TTL ? $this->jwks : null;
     }
 
     private static function hasKey(?array $jwks, string $kid): bool

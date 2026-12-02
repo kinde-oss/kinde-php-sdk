@@ -21,26 +21,30 @@ final class AgentHttp
 
     private ClientInterface $http;
     private float $timeout;
+    /** @var callable|null */
+    private $resolver;
 
-    public function __construct(ClientInterface $http, float $timeout = 10.0)
+    public function __construct(ClientInterface $http, float $timeout = 10.0, ?callable $resolver = null)
     {
         $this->http = $http;
         $this->timeout = $timeout;
+        $this->resolver = $resolver;
     }
 
     /**
      * @return array{0: int, 1: array<string, mixed>|null, 2: ResponseInterface}
      */
-    public function getJson(string $url, string $label, bool $allowPrivateNetworks = true): array
+    public function getJson(string $url, string $label, bool $allowPrivateNetworks = false): array
     {
         for ($hop = 0; $hop <= self::MAX_REDIRECTS; $hop++) {
             self::assertAllowedUrl($url, $label, $allowPrivateNetworks);
-            $response = $this->send('GET', $url, ['headers' => ['Accept' => 'application/json']], $label);
+            $response = $this->send('GET', $url, ['headers' => ['Accept' => 'application/json']], $label, $allowPrivateNetworks);
             $status = $response->getStatusCode();
             if (!in_array($status, [301, 302, 303, 307, 308], true)) {
                 return [$status, $this->decode($response, $label), $response];
             }
             $location = $response->getHeaderLine('Location');
+            $response->getBody()->close();
             if ($location === '') {
                 throw new AgentAuthException('discovery_failed', "{$label} redirected without a Location header.", $status);
             }
@@ -53,10 +57,10 @@ final class AgentHttp
      * @param array<string, string> $form
      * @return array{0: int, 1: array<string, mixed>|null}
      */
-    public function postForm(string $url, array $form, string $label): array
+    public function postForm(string $url, array $form, string $label, bool $allowPrivateNetworks = false): array
     {
-        self::assertAllowedUrl($url, $label, true);
-        $response = $this->send('POST', $url, ['form_params' => $form, 'headers' => ['Accept' => 'application/json']], $label);
+        self::assertAllowedUrl($url, $label, $allowPrivateNetworks);
+        $response = $this->send('POST', $url, ['form_params' => $form, 'headers' => ['Accept' => 'application/json']], $label, $allowPrivateNetworks);
         return [$response->getStatusCode(), $this->decode($response, $label)];
     }
 
@@ -64,10 +68,10 @@ final class AgentHttp
      * @param array<string, mixed> $body
      * @return array{0: int, 1: array<string, mixed>|null}
      */
-    public function postJson(string $url, array $body, string $label): array
+    public function postJson(string $url, array $body, string $label, bool $allowPrivateNetworks = false): array
     {
-        self::assertAllowedUrl($url, $label, true);
-        $response = $this->send('POST', $url, ['json' => $body, 'headers' => ['Accept' => 'application/json']], $label);
+        self::assertAllowedUrl($url, $label, $allowPrivateNetworks);
+        $response = $this->send('POST', $url, ['json' => $body, 'headers' => ['Accept' => 'application/json']], $label, $allowPrivateNetworks);
         return [$response->getStatusCode(), $this->decode($response, $label)];
     }
 
@@ -101,14 +105,62 @@ final class AgentHttp
         return false;
     }
 
-    private function send(string $method, string $url, array $options, string $label): ResponseInterface
+    private function send(string $method, string $url, array $options, string $label, bool $allowPrivateNetworks): ResponseInterface
     {
+        $parts = parse_url($url);
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        $address = null;
+
+        if (!$allowPrivateNetworks && filter_var($host, FILTER_VALIDATE_IP) === false) {
+            $records = $this->resolver !== null
+                ? call_user_func($this->resolver, $host)
+                : @dns_get_record($host, DNS_A | DNS_AAAA);
+            $addresses = [];
+            foreach (is_array($records) ? $records : [] as $record) {
+                if (is_string($record)) {
+                    $addresses[] = $record;
+                    continue;
+                }
+                foreach (['ip', 'ipv6'] as $field) {
+                    if (isset($record[$field]) && is_string($record[$field])) {
+                        $addresses[] = $record[$field];
+                    }
+                }
+            }
+            $addresses = array_values(array_unique($addresses));
+            if ($addresses === []) {
+                throw new AgentAuthException('host_resolution_failed', "Could not resolve the public address for {$label}.");
+            }
+            foreach ($addresses as $resolvedAddress) {
+                if (filter_var($resolvedAddress, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                    throw new AgentAuthException('private_network_blocked', "{$label} resolves to a private or reserved address.");
+                }
+            }
+        }
+
+        if (isset($addresses) && $addresses !== []) {
+            if (!defined('CURLOPT_RESOLVE')) {
+                throw new AgentAuthException('secure_transport_unavailable', 'Private-network protection requires the PHP cURL extension.');
+            }
+            $port = (int) ($parts['port'] ?? 443);
+            $resolvedAddresses = array_map(static function (string $address): string {
+                return strpos($address, ':') !== false ? '[' . $address . ']' : $address;
+            }, $addresses);
+            $resolved = $host . ':' . $port . ':' . implode(',', $resolvedAddresses);
+            $options['curl'] = ($options['curl'] ?? []) + [
+                CURLOPT_RESOLVE => [$resolved],
+                CURLOPT_FRESH_CONNECT => true,
+                CURLOPT_FORBID_REUSE => true,
+            ];
+        }
+
         try {
             return $this->http->request($method, $url, $options + [
                 'timeout' => $this->timeout,
                 'connect_timeout' => $this->timeout,
                 'allow_redirects' => false,
                 'http_errors' => false,
+                'stream' => true,
             ]);
         } catch (GuzzleException $e) {
             throw new AgentAuthException('network_error', "{$label} request failed: " . $e->getMessage(), null, $e);
@@ -122,17 +174,22 @@ final class AgentHttp
     {
         $body = $response->getBody();
         $text = '';
-        while (!$body->eof() && strlen($text) <= self::MAX_RESPONSE_BYTES) {
-            $chunk = $body->read(8192);
-            if ($chunk === '') {
-                break;
+        try {
+            while (!$body->eof() && strlen($text) <= self::MAX_RESPONSE_BYTES) {
+                $remaining = self::MAX_RESPONSE_BYTES + 1 - strlen($text);
+                $chunk = $body->read(min(8192, $remaining));
+                if ($chunk === '') {
+                    break;
+                }
+                $text .= $chunk;
             }
-            $text .= $chunk;
+            if (strlen($text) > self::MAX_RESPONSE_BYTES) {
+                throw new AgentAuthException('response_too_large', "{$label} response exceeded " . self::MAX_RESPONSE_BYTES . ' bytes.');
+            }
+            $data = json_decode($text, true);
+            return is_array($data) ? $data : null;
+        } finally {
+            $body->close();
         }
-        if (strlen($text) > self::MAX_RESPONSE_BYTES) {
-            throw new AgentAuthException('response_too_large', "{$label} response exceeded " . self::MAX_RESPONSE_BYTES . ' bytes.');
-        }
-        $data = json_decode($text, true);
-        return is_array($data) ? $data : null;
     }
 }

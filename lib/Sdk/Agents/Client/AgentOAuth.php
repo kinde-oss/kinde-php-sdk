@@ -38,7 +38,7 @@ final class AgentOAuth
         $domain = rtrim(trim($domain), '/');
         $issuer = $domain . '/oauth2/agents/' . rawurlencode($agentApplicationId);
         $url = $domain . '/.well-known/oauth-authorization-server/oauth2/agents/' . rawurlencode($agentApplicationId);
-        [$status, $metadata] = $this->http->getJson($url, 'Kinde authorization server metadata');
+        [$status, $metadata] = $this->http->getJson($url, 'Kinde authorization server metadata', $this->allowPrivateNetworks);
         if ($status !== 200 || $metadata === null) {
             throw new AgentAuthException(
                 'metadata_unavailable',
@@ -60,7 +60,7 @@ final class AgentOAuth
      */
     public function discoverFromResource(string $resourceUrl, ?string $wwwAuthenticate = null, ?string $preferredIssuer = null): array
     {
-        AgentHttp::assertAllowedUrl($resourceUrl, 'resourceUrl', true);
+        AgentHttp::assertAllowedUrl($resourceUrl, 'resourceUrl', $this->allowPrivateNetworks);
         $challenge = self::parseWwwAuthenticate($wwwAuthenticate);
         $parts = parse_url($resourceUrl);
         $origin = $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
@@ -223,7 +223,7 @@ final class AgentOAuth
             // Spec-correct for a public client. Kinde still issues a secret for client_secret_post,
             // and whatever comes back is used.
             'token_endpoint_auth_method' => 'none',
-        ], 'Dynamic client registration');
+        ], 'Dynamic client registration', $this->allowPrivateNetworks);
 
         if ($status < 200 || $status >= 300) {
             throw self::oauthError($status, $body, 'Dynamic client registration');
@@ -378,7 +378,7 @@ final class AgentOAuth
         if ($tokens->clientSecret !== null) {
             $form['client_secret'] = $tokens->clientSecret;
         }
-        [$status, $body] = $this->http->postForm($endpoint, $form, 'Token revocation');
+        [$status, $body] = $this->http->postForm($endpoint, $form, 'Token revocation', $this->allowPrivateNetworks);
         if ($status < 200 || $status >= 300) {
             throw self::oauthError($status, $body, 'Token revocation');
         }
@@ -492,7 +492,7 @@ final class AgentOAuth
 
         // expires_in counts from when Kinde issued the token, so stamp the time before the call.
         $requestedAt = time();
-        [$status, $body] = $this->http->postForm($tokenEndpoint, $form, 'Token request');
+        [$status, $body] = $this->http->postForm($tokenEndpoint, $form, 'Token request', $this->allowPrivateNetworks);
         if ($status < 200 || $status >= 300) {
             throw self::oauthError($status, $body, 'Token request');
         }

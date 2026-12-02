@@ -4,7 +4,7 @@ namespace Kinde\KindeSDK\Sdk\Agents\Client;
 
 /**
  * Stores each key in its own file, readable only by the current user. Suits CLI agents and
- * single-server deployments; use a shared store when several servers act as the same agent.
+ * single-server deployments; a custom shared store must also provide a cross-process lock.
  */
 final class FileAgentStore implements AgentStore
 {
@@ -47,8 +47,37 @@ final class FileAgentStore implements AgentStore
     public function remove(string $key): void
     {
         $path = $this->path($key);
-        if (is_file($path)) {
-            unlink($path);
+        if (is_file($path) && !unlink($path) && is_file($path)) {
+            throw new \RuntimeException("Could not remove {$path}.");
+        }
+    }
+
+    /**
+     * @param callable(): mixed $callback
+     * @return mixed
+     */
+    public function withLock(string $key, callable $callback)
+    {
+        if (!is_dir($this->directory) && !mkdir($this->directory, 0700, true) && !is_dir($this->directory)) {
+            throw new \RuntimeException("Could not create the agent store directory {$this->directory}.");
+        }
+
+        $path = $this->path($key) . '.lock';
+        $handle = fopen($path, 'c');
+        if ($handle === false) {
+            throw new \RuntimeException("Could not open the agent store lock {$path}.");
+        }
+        chmod($path, 0600);
+        if (!flock($handle, LOCK_EX)) {
+            fclose($handle);
+            throw new \RuntimeException("Could not lock the agent store key {$key}.");
+        }
+
+        try {
+            return $callback();
+        } finally {
+            flock($handle, LOCK_UN);
+            fclose($handle);
         }
     }
 

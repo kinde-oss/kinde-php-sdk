@@ -47,18 +47,20 @@ final class KindeAgentClient
      */
     public function createAuthorizationRequest(): AuthorizationRequest
     {
-        $metadata = $this->discover();
-        $identity = $this->resolveClientIdentity($metadata);
-        $request = $this->oauth->createAuthorizationRequest(
-            $metadata,
-            $identity['client_id'],
-            $identity['client_secret'],
-            $this->options->redirectUri,
-            $this->options->scopes,
-            $this->options->resourceUrl
-        );
-        $this->store->set($this->key('pending'), (string) json_encode($request->toArray()));
-        return $request;
+        return $this->store->withLock($this->key('lock'), function (): AuthorizationRequest {
+            $metadata = $this->discover();
+            $identity = $this->resolveClientIdentity($metadata);
+            $request = $this->oauth->createAuthorizationRequest(
+                $metadata,
+                $identity['client_id'],
+                $identity['client_secret'],
+                $this->options->redirectUri,
+                $this->options->scopes,
+                $this->options->resourceUrl
+            );
+            $this->store->set($this->key('pending'), (string) json_encode($request->toArray()));
+            return $request;
+        });
     }
 
     /**
@@ -68,22 +70,24 @@ final class KindeAgentClient
      */
     public function handleCallback(array $params): TokenSet
     {
-        $stored = json_decode((string) $this->store->get($this->key('pending')), true);
-        if (!is_array($stored)) {
-            throw new AgentAuthException('invalid_state', 'There is no authorization in progress for this session.');
-        }
-        $request = AuthorizationRequest::fromArray($stored);
-        // Single use: a replayed callback must not reach the token endpoint again.
-        $this->store->remove($this->key('pending'));
+        return $this->store->withLock($this->key('lock'), function () use ($params): TokenSet {
+            $stored = json_decode((string) $this->store->get($this->key('pending')), true);
+            if (!is_array($stored)) {
+                throw new AgentAuthException('invalid_state', 'There is no authorization in progress for this session.');
+            }
+            $request = AuthorizationRequest::fromArray($stored);
+            // Single use: a replayed callback must not reach the token endpoint again.
+            $this->store->remove($this->key('pending'));
 
-        try {
-            $tokens = $this->oauth->exchangeCode($request, AgentOAuth::parseCallback($request, $params));
-        } catch (AgentAuthException $e) {
-            $this->forgetRejectedRegistration($e);
-            throw $e;
-        }
-        $this->saveTokens($tokens);
-        return $tokens;
+            try {
+                $tokens = $this->oauth->exchangeCode($request, AgentOAuth::parseCallback($request, $params));
+            } catch (AgentAuthException $e) {
+                $this->forgetRejectedRegistration($e, $request->clientId);
+                throw $e;
+            }
+            $this->saveTokens($tokens);
+            return $tokens;
+        });
     }
 
     /**
@@ -95,33 +99,36 @@ final class KindeAgentClient
      */
     public function getAccessToken(bool $forceRefresh = false): ?string
     {
-        $tokens = $this->getTokens();
-        if ($tokens === null) {
-            return null;
-        }
-        if (!$forceRefresh && !$tokens->isExpired(60)) {
-            return $tokens->accessToken;
-        }
-        if ($tokens->refreshToken === null) {
-            $this->store->remove($this->key('tokens'));
-            return null;
-        }
-        try {
-            $tokens = $this->oauth->refresh(
-                (string) $this->discover()['token_endpoint'],
-                $tokens,
-                $this->options->resourceUrl
-            );
-        } catch (AgentAuthException $e) {
-            if (in_array($e->getErrorCode(), ['invalid_grant', 'invalid_client', 'unauthorized_client'], true)) {
-                $this->store->remove($this->key('tokens'));
-                $this->forgetRejectedRegistration($e);
+        return $this->store->withLock($this->key('lock'), function () use ($forceRefresh): ?string {
+            // Reload while locked so concurrent refreshes use the latest rotated refresh token.
+            $tokens = $this->getTokens();
+            if ($tokens === null) {
                 return null;
             }
-            throw $e;
-        }
-        $this->saveTokens($tokens);
-        return $tokens->accessToken;
+            if (!$forceRefresh && !$tokens->isExpired(60)) {
+                return $tokens->accessToken;
+            }
+            if ($tokens->refreshToken === null) {
+                $this->store->remove($this->key('tokens'));
+                return null;
+            }
+            try {
+                $refreshed = $this->oauth->refresh(
+                    (string) $this->discover()['token_endpoint'],
+                    $tokens,
+                    $this->options->resourceUrl
+                );
+            } catch (AgentAuthException $e) {
+                if (in_array($e->getErrorCode(), ['invalid_grant', 'invalid_client', 'unauthorized_client'], true)) {
+                    $this->store->remove($this->key('tokens'));
+                    $this->forgetRejectedRegistration($e, $tokens->clientId);
+                    return null;
+                }
+                throw $e;
+            }
+            $this->saveTokens($refreshed);
+            return $refreshed->accessToken;
+        });
     }
 
     public function getTokens(): ?TokenSet
@@ -147,11 +154,17 @@ final class KindeAgentClient
      */
     public function disconnect(bool $forget = false): void
     {
-        $tokens = $this->getTokens();
-        $this->store->remove($this->key('tokens'));
-        if ($forget) {
-            $this->store->remove($this->registrationKey());
-        }
+        $tokens = $this->store->withLock($this->key('lock'), function () use ($forget): ?TokenSet {
+            $tokens = $this->getTokens();
+            $this->store->remove($this->key('tokens'));
+            $this->store->remove($this->key('pending'));
+            if ($forget) {
+                $this->store->withLock($this->registrationKey(), function (): void {
+                    $this->store->remove($this->registrationKey());
+                });
+            }
+            return $tokens;
+        });
         if ($tokens === null) {
             return;
         }
@@ -171,20 +184,22 @@ final class KindeAgentClient
      */
     private function resolveClientIdentity(array $metadata): array
     {
-        $preRegistered = $this->options->clientId !== null
-            ? ['client_id' => $this->options->clientId, 'client_secret' => $this->options->clientSecret]
-            : $this->storedRegistration();
+        return $this->store->withLock($this->registrationKey(), function () use ($metadata): array {
+            $preRegistered = $this->options->clientId !== null
+                ? ['client_id' => $this->options->clientId, 'client_secret' => $this->options->clientSecret]
+                : $this->storedRegistration();
 
-        $identity = $this->oauth->resolveClientIdentity(
-            $metadata,
-            $this->options->cimdClientId,
-            $preRegistered,
-            ['client_name' => $this->options->clientName, 'redirect_uris' => [$this->options->redirectUri]]
-        );
-        if ($identity['method'] === 'dcr') {
-            $this->store->set($this->registrationKey(), (string) json_encode($identity));
-        }
-        return $identity;
+            $identity = $this->oauth->resolveClientIdentity(
+                $metadata,
+                $this->options->cimdClientId,
+                $preRegistered,
+                ['client_name' => $this->options->clientName, 'redirect_uris' => [$this->options->redirectUri]]
+            );
+            if ($identity['method'] === 'dcr') {
+                $this->store->set($this->registrationKey(), (string) json_encode($identity));
+            }
+            return $identity;
+        });
     }
 
     /**
@@ -211,11 +226,18 @@ final class KindeAgentClient
 
     // invalid_client means the stored registration expired or was removed; dropping it makes the
     // next authorization request register again.
-    private function forgetRejectedRegistration(AgentAuthException $e): void
+    private function forgetRejectedRegistration(AgentAuthException $e, ?string $rejectedClientId = null): void
     {
-        if ($e->getErrorCode() === 'invalid_client') {
-            $this->store->remove($this->registrationKey());
+        if ($e->getErrorCode() !== 'invalid_client' || $rejectedClientId === null) {
+            return;
         }
+
+        $this->store->withLock($this->registrationKey(), function () use ($rejectedClientId): void {
+            $stored = json_decode((string) $this->store->get($this->registrationKey()), true);
+            if (is_array($stored) && ($stored['client_id'] ?? null) === $rejectedClientId) {
+                $this->store->remove($this->registrationKey());
+            }
+        });
     }
 
     private function issuer(): string

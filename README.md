@@ -367,7 +367,7 @@ if (!$kinde->hasPermission('read:docs')) {
 
 #### Building an agent
 
-`KindeAgentClient` signs a user in to a Kinde AI agents and MCP application with the authorization code flow and PKCE, and keeps the tokens fresh in an `AgentStore` (`FileAgentStore`, or your own backed by a database or cache).
+`KindeAgentClient` signs a user in to a Kinde AI agents and MCP application with the authorization code flow and PKCE, and keeps the tokens fresh in an `AgentStore` (`FileAgentStore`, or your own backed by a database or cache). Custom stores must implement `withLock()` using a cross-process/shared lock so concurrent refresh, callback and disconnect operations remain atomic.
 
 ```php
 use Kinde\KindeSDK\Sdk\Agents\Client\FileAgentStore;
@@ -384,14 +384,29 @@ $client = new KindeAgentClient(new KindeAgentClientOptions([
     'session_key' => $userId, // keeps each user's tokens apart
 ]), new FileAgentStore('/var/lib/my-agent'));
 
-header('Location: ' . $client->createAuthorizationRequest()->url); // start sign-in
-$client->handleCallback($_GET);                                     // on redirect_uri
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+
+if ($path === '/login') {
+    $authorization = $client->createAuthorizationRequest();
+    header('Location: ' . $authorization->url, true, 302);
+    exit;
+}
+
+if ($path === '/callback') {
+    $client->handleCallback($_GET); // consumes the pending state once
+}
+
+if ($path === '/logout') {
+    $client->disconnect(); // revoke and forget tokens and any pending callback
+    exit;
+}
+
 $token = $client->getAccessToken(); // refreshed when needed; null means sign in again
-$client->disconnect();              // revoke and forget
 ```
 
 - **CIMD.** Serve the document at `cimd_client_id`, on a host in the application's Trusted agent hosts, with `ClientMetadataDocument::build($clientId, $clientName, $redirectUris)` and `ClientMetadataDocument::RESPONSE_HEADERS`. Laravel serves it from `kinde.agents.client_metadata`, Symfony has `KindeClientMetadataController`, and CodeIgniter has `KindeAgentMetadataController::clientMetadata` (from `KINDE_AGENTS_CLIENT_METADATA_URL`, `KINDE_AGENTS_CLIENT_NAME` and `KINDE_AGENTS_REDIRECT_URIS`). Redirect URIs must be https on the document's host, or http loopback.
 - **DCR.** Without `cimd_client_id` or `client_id`, the client registers itself and stores the registration. Kinde registrations expire after 30 days; the client registers again before then, and when Kinde rejects the client.
+- **Network policy.** Outbound discovery, registration, token and revocation requests reject private or reserved addresses by default and pin validated DNS results. Set `allow_private_networks` to `true` only when your configured endpoints intentionally use private networks; this disables that protection.
 - **Scopes.** Kinde accepts `offline`, `profile` and `email`. `openid` is refused: agent tokens are access tokens only.
 - **Starting from the resource.** `AgentOAuth::discoverFromResource()` follows a 401 `WWW-Authenticate` challenge or the protected resource metadata to the authorization server. `AgentOAuth` also exposes each step (`register`, `createAuthorizationRequest`, `exchangeCode`, `refresh`, `revoke`) for stateless use.
 
