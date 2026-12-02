@@ -108,8 +108,7 @@ final class AgentHttp
     private function send(string $method, string $url, array $options, string $label, bool $allowPrivateNetworks): ResponseInterface
     {
         $parts = parse_url($url);
-        $host = strtolower((string) ($parts['host'] ?? ''));
-        $address = null;
+        $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
 
         if (!$allowPrivateNetworks && filter_var($host, FILTER_VALIDATE_IP) === false) {
             $records = $this->resolver !== null
@@ -154,15 +153,37 @@ final class AgentHttp
             ];
         }
 
+        $sink = \GuzzleHttp\Psr7\Utils::streamFor();
+        $bytesWritten = 0;
+        $tooLarge = false;
+        $boundedSink = \GuzzleHttp\Psr7\FnStream::decorate($sink, [
+            'write' => static function (string $chunk) use ($sink, &$bytesWritten, &$tooLarge, $label): int {
+                if ($bytesWritten + strlen($chunk) > self::MAX_RESPONSE_BYTES) {
+                    $tooLarge = true;
+                    throw new AgentAuthException('response_too_large', "{$label} response exceeded " . self::MAX_RESPONSE_BYTES . ' bytes.');
+                }
+                $written = $sink->write($chunk);
+                $bytesWritten += $written;
+                return $written;
+            },
+        ]);
+        if (!$allowPrivateNetworks) {
+            $options['proxy'] = '';
+        }
+
         try {
             return $this->http->request($method, $url, $options + [
                 'timeout' => $this->timeout,
                 'connect_timeout' => $this->timeout,
                 'allow_redirects' => false,
                 'http_errors' => false,
-                'stream' => true,
+                'stream' => false,
+                'sink' => $boundedSink,
             ]);
         } catch (GuzzleException $e) {
+            if ($tooLarge) {
+                throw new AgentAuthException('response_too_large', "{$label} response exceeded " . self::MAX_RESPONSE_BYTES . ' bytes.', null, $e);
+            }
             throw new AgentAuthException('network_error', "{$label} request failed: " . $e->getMessage(), null, $e);
         }
     }
@@ -175,9 +196,20 @@ final class AgentHttp
         $body = $response->getBody();
         $text = '';
         try {
+            if ($body->isSeekable()) {
+                try {
+                    $body->rewind();
+                } catch (\RuntimeException $e) {
+                    throw new AgentAuthException('network_error', "{$label} response read failed: " . $e->getMessage(), null, $e);
+                }
+            }
             while (!$body->eof() && strlen($text) <= self::MAX_RESPONSE_BYTES) {
                 $remaining = self::MAX_RESPONSE_BYTES + 1 - strlen($text);
-                $chunk = $body->read(min(8192, $remaining));
+                try {
+                    $chunk = $body->read(min(8192, $remaining));
+                } catch (\RuntimeException $e) {
+                    throw new AgentAuthException('network_error', "{$label} response read failed: " . $e->getMessage(), null, $e);
+                }
                 if ($chunk === '') {
                     break;
                 }

@@ -24,7 +24,9 @@ final class AgentOAuth
      */
     public function __construct(?ClientInterface $http = null, bool $allowPrivateNetworks = false, float $timeout = 10.0)
     {
-        $this->http = new AgentHttp($http ?? new Client(), $timeout);
+        $this->http = new AgentHttp($http ?? new Client([
+            'handler' => \GuzzleHttp\HandlerStack::create(new \GuzzleHttp\Handler\CurlHandler()),
+        ]), $timeout);
         $this->allowPrivateNetworks = $allowPrivateNetworks;
     }
 

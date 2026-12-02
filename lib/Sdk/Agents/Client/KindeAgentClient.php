@@ -76,6 +76,10 @@ final class KindeAgentClient
                 throw new AgentAuthException('invalid_state', 'There is no authorization in progress for this session.');
             }
             $request = AuthorizationRequest::fromArray($stored);
+            $state = $params['state'] ?? null;
+            if (!is_string($state) || !hash_equals($request->state, $state)) {
+                throw new AgentAuthException('invalid_state', 'The callback state does not match the authorization request.');
+            }
             // Single use: a replayed callback must not reach the token endpoint again.
             $this->store->remove($this->key('pending'));
 

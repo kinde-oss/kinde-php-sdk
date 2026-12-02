@@ -230,18 +230,23 @@ class KindeAgentClientTest extends TestCase
 
     public function testCallbackStateMismatchIsRejectedAndNotReplayable(): void
     {
-        $client = $this->client([self::serverMetadata()], ['cimd_client_id' => self::CIMD]);
+        $client = $this->client([self::serverMetadata(), self::tokens()], ['cimd_client_id' => self::CIMD]);
         $request = $client->createAuthorizationRequest();
 
-        foreach ([['state' => 'forged', 'code' => 'c'], ['state' => $request->state, 'code' => 'c']] as $params) {
-            try {
-                $client->handleCallback($params);
-                $this->fail('callback accepted');
-            } catch (AgentAuthException $e) {
-                $this->assertSame('invalid_state', $e->getErrorCode());
-            }
+        try {
+            $client->handleCallback(['state' => 'forged', 'code' => 'c']);
+            $this->fail('forged callback accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('invalid_state', $e->getErrorCode());
         }
-        $this->assertCount(1, $this->history);
+        $this->assertSame('at-1', $client->handleCallback(['state' => $request->state, 'code' => 'c'])->accessToken);
+        try {
+            $client->handleCallback(['state' => $request->state, 'code' => 'c']);
+            $this->fail('callback replay accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('invalid_state', $e->getErrorCode());
+        }
+        $this->assertCount(2, $this->history);
     }
 
     public function testRefreshKeepsTheOldRefreshTokenUnlessANewOneIsIssued(): void
@@ -373,7 +378,7 @@ class KindeAgentClientTest extends TestCase
         $this->assertSame([], $this->history);
     }
 
-    public function testPublicDnsAddressIsPinnedAndResponseIsStreamed(): void
+    public function testPublicDnsAddressIsPinnedAndResponseIsBounded(): void
     {
         if (!defined('CURLOPT_RESOLVE')) {
             $this->markTestSkipped('cURL is required to pin the resolved address.');
@@ -388,7 +393,7 @@ class KindeAgentClientTest extends TestCase
 
         $this->assertSame(200, $status);
         $this->assertTrue($body['ok']);
-        $this->assertTrue($this->history[0]['options']['stream']);
+        $this->assertFalse($this->history[0]['options']['stream']);
         $this->assertContains('metadata.example.test:443:8.8.8.8', $this->history[0]['options']['curl'][CURLOPT_RESOLVE]);
         $this->assertTrue($this->history[0]['options']['curl'][CURLOPT_FRESH_CONNECT]);
     }
@@ -402,8 +407,141 @@ class KindeAgentClientTest extends TestCase
             $transport->getJson('https://metadata.example.test/document', 'metadata', true);
             $this->fail('oversized response accepted');
         } catch (AgentAuthException $e) {
-            $this->assertSame('response_too_large', $e->getErrorCode());
+            $this->assertSame('response_too_large', $e->getErrorCode(), $e->getMessage());
         }
-        $this->assertTrue($this->history[0]['options']['stream']);
+    }
+
+    public function testPublicIpv6LiteralSkipsDnsAndPrivateIpv6IsBlocked(): void
+    {
+        $transport = new AgentHttp(
+            $this->http([self::json(['ok' => true])]),
+            10.0,
+            static function (string $host): array {
+                throw new \RuntimeException('IP literals must not be resolved.');
+            }
+        );
+        [$status] = $transport->getJson('https://[2606:4700:4700::1111]/document', 'metadata');
+        $this->assertSame(200, $status);
+
+        try {
+            $transport->getJson('https://[::1]/document', 'metadata');
+            $this->fail('private IPv6 address accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('private_network_blocked', $e->getErrorCode());
+        }
+        $this->assertCount(1, $this->history);
+    }
+
+    public function testResponseReadFailureIsNetworkError(): void
+    {
+        $body = \GuzzleHttp\Psr7\FnStream::decorate(\GuzzleHttp\Psr7\Utils::streamFor('{}'), [
+            'read' => static function (int $length): string {
+                throw new \RuntimeException('read failed');
+            },
+        ]);
+        $transport = new AgentHttp($this->http([new Response(200, [], $body)]));
+
+        try {
+            $transport->getJson('https://metadata.example.test/document', 'metadata', true);
+            $this->fail('read failure accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('network_error', $e->getErrorCode());
+            $this->assertInstanceOf(\RuntimeException::class, $e->getPrevious());
+        }
+    }
+
+    public function testDefaultCurlTransportEnforcesResponseSizeDuringTransfer(): void
+    {
+        if (!function_exists('proc_open')) {
+            $this->markTestSkipped('proc_open is required for the local HTTP server.');
+        }
+        $serverCode = <<<'PHP'
+$server = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+if ($server === false) { fwrite(STDERR, $error); exit(1); }
+echo stream_socket_get_name($server, false), "\n";
+$client = stream_socket_accept($server, 10);
+if ($client === false) { exit(2); }
+while (($line = fgets($client)) !== false && trim($line) !== '') {}
+fwrite($client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n");
+$payload = '{"v":"' . str_repeat('x', (int) $argv[1] - 8) . '"}';
+for ($offset = 0; $offset < strlen($payload);) {
+    $written = @fwrite($client, substr($payload, $offset, 8192));
+    if ($written === false || $written === 0) { break; }
+    $offset += $written;
+}
+fclose($client);
+fclose($server);
+PHP;
+        foreach ([1048576, 1048577] as $size) {
+            $process = proc_open([PHP_BINARY, '-r', $serverCode, (string) $size], [
+                0 => ['pipe', 'r'],
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ], $pipes);
+            $this->assertIsResource($process);
+            try {
+                $address = trim((string) fgets($pipes[1]));
+                $this->assertMatchesRegularExpression('/^127\.0\.0\.1:\d+$/', $address);
+                $oauth = new AgentOAuth(null, true, 5.0);
+                $property = new \ReflectionProperty(AgentOAuth::class, 'http');
+                if (PHP_VERSION_ID < 80100) {
+                    $property->setAccessible(true);
+                }
+                $transport = $property->getValue($oauth);
+                try {
+                    [$status, $body] = $transport->getJson('http://' . $address . '/document', 'metadata', true);
+                    $this->assertSame(1048576, $size, 'oversized response accepted');
+                    $this->assertSame(200, $status);
+                    $this->assertSame($size - 8, strlen($body['v']));
+                } catch (AgentAuthException $e) {
+                    $this->assertSame(1048577, $size, $e->getMessage());
+                    $this->assertSame('response_too_large', $e->getErrorCode(), $e->getMessage());
+                }
+            } finally {
+                foreach ($pipes as $pipe) {
+                    fclose($pipe);
+                }
+                proc_terminate($process);
+                proc_close($process);
+            }
+        }
+    }
+
+    public function testDefaultCurlTransportPinsTheConnectionAddress(): void
+    {
+        if (gethostbyname('agent-rebinding.test') !== '127.0.0.1') {
+            $this->markTestSkipped('Requires agent-rebinding.test mapped to loopback.');
+        }
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+        $this->assertIsResource($server, $error);
+        try {
+            $address = stream_socket_get_name($server, false);
+            $port = (int) substr(strrchr($address, ':'), 1);
+            $oauth = new AgentOAuth(null, false, 1.0);
+            $httpProperty = new \ReflectionProperty(AgentOAuth::class, 'http');
+            $resolverProperty = new \ReflectionProperty(AgentHttp::class, 'resolver');
+            if (PHP_VERSION_ID < 80100) {
+                $httpProperty->setAccessible(true);
+                $resolverProperty->setAccessible(true);
+            }
+            $transport = $httpProperty->getValue($oauth);
+            $resolverProperty->setValue($transport, static function (string $host): array {
+                return ['8.8.8.8'];
+            });
+            try {
+                $transport->getJson('https://agent-rebinding.test:' . $port . '/document', 'metadata');
+                $this->fail('unexpected response from pinned address');
+            } catch (AgentAuthException $e) {
+                $this->assertSame('network_error', $e->getErrorCode());
+            }
+            $connection = @stream_socket_accept($server, 0);
+            if (is_resource($connection)) {
+                fclose($connection);
+                $this->fail('the transport connected to the rebinding address');
+            }
+            $this->assertFalse($connection);
+        } finally {
+            fclose($server);
+        }
     }
 }
