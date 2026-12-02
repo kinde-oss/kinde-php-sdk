@@ -1,0 +1,558 @@
+<?php
+
+namespace Kinde\KindeSDK\Tests\Unit\Agents;
+
+use GuzzleHttp\Psr7\Response;
+use Kinde\KindeSDK\Sdk\Agents\Client\AgentAuthException;
+use Kinde\KindeSDK\Sdk\Agents\Client\AgentHttp;
+use Kinde\KindeSDK\Sdk\Agents\Client\AgentOAuth;
+use Kinde\KindeSDK\Sdk\Agents\Client\AgentStore;
+use Kinde\KindeSDK\Sdk\Agents\Client\ClientMetadataDocument;
+use Kinde\KindeSDK\Sdk\Agents\Client\KindeAgentClient;
+use Kinde\KindeSDK\Sdk\Agents\Client\KindeAgentClientOptions;
+use PHPUnit\Framework\TestCase;
+
+class KindeAgentClientTest extends TestCase
+{
+    use AgentTestKit;
+
+    private const ISSUER = 'https://acme.kinde.com/oauth2/agents/agent-app';
+    private const CIMD = 'https://agent.example.com/oauth/client.json';
+
+    private AgentStore $store;
+
+    protected function setUp(): void
+    {
+        $this->store = new class () implements AgentStore {
+            public array $data = [];
+
+            public function get(string $key): ?string
+            {
+                return $this->data[$key] ?? null;
+            }
+
+            public function set(string $key, string $value): void
+            {
+                $this->data[$key] = $value;
+            }
+
+            public function remove(string $key): void
+            {
+                unset($this->data[$key]);
+            }
+
+            public function withLock(string $key, callable $callback)
+            {
+                return $callback();
+            }
+        };
+    }
+
+    private static function serverMetadata(array $overrides = []): Response
+    {
+        return self::json($overrides + [
+            'issuer' => self::ISSUER,
+            'authorization_endpoint' => self::ISSUER . '/authorize',
+            'token_endpoint' => self::ISSUER . '/token',
+            'registration_endpoint' => self::ISSUER . '/register',
+            'revocation_endpoint' => self::ISSUER . '/revoke',
+            'code_challenge_methods_supported' => ['S256'],
+            'client_id_metadata_document_supported' => true,
+        ]);
+    }
+
+    private static function tokens(array $overrides = []): Response
+    {
+        return self::json($overrides + ['access_token' => 'at-1', 'refresh_token' => 'rt-1', 'token_type' => 'Bearer', 'expires_in' => 3600]);
+    }
+
+    private function client(array $responses, array $config = []): KindeAgentClient
+    {
+        return new KindeAgentClient(new KindeAgentClientOptions($config + [
+            'domain' => 'https://acme.kinde.com',
+            'agent_application_id' => 'agent-app',
+            'redirect_uri' => 'http://127.0.0.1:8765/callback',
+            'resource_url' => 'https://api.example.com/mcp',
+            'allow_private_networks' => true,
+        ]), $this->store, $this->http($responses));
+    }
+
+    private function signIn(KindeAgentClient $client): void
+    {
+        $request = $client->createAuthorizationRequest();
+        $client->handleCallback(['state' => $request->state, 'code' => 'code-1']);
+    }
+
+    public function testParsesBearerChallengeAmongOthersWithQuotedCommas(): void
+    {
+        $params = AgentOAuth::parseWwwAuthenticate(
+            'DPoP algs="ES256 PS256", Bearer error="invalid_token", error_description="expired, \"really\"", resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp"'
+        );
+
+        $this->assertSame([
+            'error' => 'invalid_token',
+            'error_description' => 'expired, "really"',
+            'resource_metadata' => 'https://api.example.com/.well-known/oauth-protected-resource/mcp',
+        ], $params);
+        $this->assertNull(AgentOAuth::parseWwwAuthenticate('Basic realm="x"'));
+    }
+
+    public function testDiscoveryFallsBackToRootMetadataAndAcceptsParentResource(): void
+    {
+        $oauth = new AgentOAuth($this->http([
+            new Response(404),
+            self::json(['resource' => 'https://api.example.com', 'authorization_servers' => [self::ISSUER], 'scopes_supported' => ['offline', 'openid']]),
+            self::serverMetadata(),
+        ]), true);
+
+        $discovery = $oauth->discoverFromResource('https://api.example.com/mcp');
+
+        $this->assertSame('https://api.example.com/.well-known/oauth-protected-resource/mcp', $this->sentUrl(0));
+        $this->assertSame('https://api.example.com/.well-known/oauth-protected-resource', $discovery['resource_metadata_url']);
+        $this->assertSame('https://acme.kinde.com/.well-known/oauth-authorization-server/oauth2/agents/agent-app', $this->sentUrl(2));
+        $this->assertSame('offline', $discovery['scope']);
+    }
+
+    public function testDiscoveryRejectsMetadataForAnotherResource(): void
+    {
+        $oauth = new AgentOAuth($this->http([self::json(['resource' => 'https://api.example.com/other', 'authorization_servers' => [self::ISSUER]])]), true);
+
+        try {
+            $oauth->discoverFromResource('https://api.example.com/mcp', 'Bearer resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/mcp"');
+            $this->fail('Accepted metadata for another resource');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('resource_mismatch', $e->getErrorCode());
+        }
+    }
+
+    public function testServerMetadataMustMatchIssuerAndSupportS256(): void
+    {
+        $cases = [
+            'issuer_mismatch' => self::serverMetadata(['issuer' => 'https://evil.example.com']),
+            'invalid_response' => self::serverMetadata(['code_challenge_methods_supported' => ['plain']]),
+        ];
+        foreach ($cases as $code => $response) {
+            try {
+                (new AgentOAuth($this->http([$response]), true))->discoverKinde('https://acme.kinde.com', 'agent-app');
+                $this->fail("Expected {$code}");
+            } catch (AgentAuthException $e) {
+                $this->assertSame($code, $e->getErrorCode());
+            }
+        }
+    }
+
+    public function testCimdSignInNeverRegistersOrSendsASecret(): void
+    {
+        $client = $this->client([self::serverMetadata(), self::tokens()], ['cimd_client_id' => self::CIMD, 'scopes' => 'profile']);
+
+        $request = $client->createAuthorizationRequest();
+        parse_str((string) parse_url($request->url, PHP_URL_QUERY), $query);
+        $this->assertSame(self::CIMD, $query['client_id']);
+        $this->assertSame('offline profile', $query['scope']);
+        $this->assertSame('S256', $query['code_challenge_method']);
+        $this->assertSame('https://api.example.com/mcp', $query['resource']);
+
+        $client->handleCallback(['state' => $request->state, 'code' => 'code-1']);
+        $form = $this->sentForm(1);
+        $this->assertCount(2, $this->history);
+        $this->assertSame(self::ISSUER . '/token', $this->sentUrl(1));
+        $this->assertSame(self::CIMD, $form['client_id']);
+        $this->assertArrayNotHasKey('client_secret', $form);
+        $this->assertSame('https://api.example.com/mcp', $form['resource']);
+        $this->assertSame('at-1', $client->getAccessToken());
+    }
+
+    public function testFallsBackToDcrAndUsesTheIssuedSecret(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(['client_id_metadata_document_supported' => false]),
+            self::json(['client_id' => 'dcr-client', 'client_secret' => 'dcr-secret', 'token_endpoint_auth_method' => 'client_secret_post', 'client_secret_expires_at' => time() + 30 * 86400], 201),
+            self::tokens(),
+        ], ['cimd_client_id' => self::CIMD]);
+
+        $this->signIn($client);
+
+        $registration = json_decode((string) $this->history[1]['request']->getBody(), true);
+        $this->assertSame(self::ISSUER . '/register', $this->sentUrl(1));
+        $this->assertSame('none', $registration['token_endpoint_auth_method']);
+        $this->assertSame(['http://127.0.0.1:8765/callback'], $registration['redirect_uris']);
+        $this->assertSame(['dcr-client', 'dcr-secret'], [$this->sentForm(2)['client_id'], $this->sentForm(2)['client_secret']]);
+    }
+
+    public function testRegistrationExpiringWithinADayIsRenewed(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(['client_id_metadata_document_supported' => false]),
+            self::json(['client_id' => 'dcr-1', 'client_secret' => 's', 'client_secret_expires_at' => time() + 3600], 201),
+            self::json(['client_id' => 'dcr-2', 'client_secret' => 's', 'client_secret_expires_at' => time() + 30 * 86400], 201),
+        ]);
+
+        $this->assertSame('dcr-1', $client->createAuthorizationRequest()->clientId);
+        $this->assertSame('dcr-2', $client->createAuthorizationRequest()->clientId);
+        $this->assertSame('dcr-2', $client->createAuthorizationRequest()->clientId);
+        $this->assertCount(3, $this->history);
+    }
+
+    public function testInvalidClientOnRefreshForgetsTheRegistration(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(['client_id_metadata_document_supported' => false]),
+            self::json(['client_id' => 'dcr-1', 'client_secret' => 's', 'client_secret_expires_at' => 0], 201),
+            self::tokens(),
+            self::json(['error' => 'invalid_client'], 401),
+            self::json(['client_id' => 'dcr-2', 'client_secret' => 's', 'client_secret_expires_at' => 0], 201),
+        ]);
+        $this->signIn($client);
+
+        $this->assertNull($client->getAccessToken(true));
+        $this->assertNull($client->getTokens());
+        $this->assertSame('dcr-2', $client->createAuthorizationRequest()->clientId);
+    }
+
+    public function testOpenIdIsRefused(): void
+    {
+        try {
+            $this->client([], ['scopes' => 'openid offline']);
+            $this->fail('openid accepted in options');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('openid', $e->getMessage());
+        }
+
+        $this->expectException(AgentAuthException::class);
+        (new AgentOAuth($this->http([])))->createAuthorizationRequest(
+            json_decode((string) self::serverMetadata()->getBody(), true),
+            self::CIMD,
+            null,
+            'http://127.0.0.1/callback',
+            ['openid']
+        );
+    }
+
+    public function testCallbackStateMismatchIsRejectedAndNotReplayable(): void
+    {
+        $client = $this->client([self::serverMetadata(), self::tokens()], ['cimd_client_id' => self::CIMD]);
+        $request = $client->createAuthorizationRequest();
+
+        try {
+            $client->handleCallback(['state' => 'forged', 'code' => 'c']);
+            $this->fail('forged callback accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('invalid_state', $e->getErrorCode());
+        }
+        $this->assertSame('at-1', $client->handleCallback(['state' => $request->state, 'code' => 'c'])->accessToken);
+        try {
+            $client->handleCallback(['state' => $request->state, 'code' => 'c']);
+            $this->fail('callback replay accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('invalid_state', $e->getErrorCode());
+        }
+        $this->assertCount(2, $this->history);
+    }
+
+    public function testRefreshKeepsTheOldRefreshTokenUnlessANewOneIsIssued(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(),
+            self::tokens(),
+            self::json(['access_token' => 'at-2', 'expires_in' => 3600]),
+            self::tokens(['access_token' => 'at-3', 'refresh_token' => 'rt-3']),
+        ], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+
+        $this->assertSame('at-2', $client->getAccessToken(true));
+        $this->assertSame('rt-1', $this->sentForm(2)['refresh_token']);
+        $this->assertSame('rt-1', $client->getTokens()->refreshToken);
+
+        $this->assertSame('at-3', $client->getAccessToken(true));
+        $this->assertSame('rt-3', $client->getTokens()->refreshToken);
+    }
+
+    public function testDisconnectRevokesTheRefreshTokenAndClearsTokens(): void
+    {
+        $client = $this->client([self::serverMetadata(), self::tokens(), new Response(503)], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+
+        $client->disconnect();
+
+        $this->assertSame(self::ISSUER . '/revoke', $this->sentUrl(2));
+        $this->assertSame(['token' => 'rt-1', 'token_type_hint' => 'refresh_token', 'client_id' => self::CIMD], $this->sentForm(2));
+        $this->assertNull($client->getTokens());
+    }
+
+    public function testDisconnectClearsTokensWhenDiscoveryFails(): void
+    {
+        $client = $this->client([self::serverMetadata(), self::tokens()], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+        $client = $this->client([new Response(503)], ['cimd_client_id' => self::CIMD]);
+
+        $client->disconnect();
+
+        $this->assertNull($client->getTokens());
+    }
+
+    public function testClientMetadataDocumentRules(): void
+    {
+        $document = ClientMetadataDocument::build(self::CIMD, 'Agent', ['https://agent.example.com/callback', 'http://127.0.0.1:8765/callback']);
+        $this->assertSame('none', $document['token_endpoint_auth_method']);
+
+        $invalid = [
+            'other host' => [self::CIMD, ['https://evil.example.com/callback']],
+            'custom scheme' => [self::CIMD, ['myagent://callback']],
+            'no path' => ['https://agent.example.com', ['https://agent.example.com/callback']],
+            'query' => [self::CIMD . '?v=1', ['https://agent.example.com/callback']],
+        ];
+        foreach ($invalid as $name => [$clientId, $redirects]) {
+            try {
+                ClientMetadataDocument::build($clientId, 'Agent', $redirects);
+                $this->fail("Accepted {$name}");
+            } catch (AgentAuthException $e) {
+                $this->assertSame('invalid_client_metadata', $e->getErrorCode(), $name);
+            }
+        }
+    }
+
+    public function testDisconnectClearsAnOutstandingCallback(): void
+    {
+        $client = $this->client([self::serverMetadata()], ['cimd_client_id' => self::CIMD]);
+        $request = $client->createAuthorizationRequest();
+
+        $client->disconnect();
+
+        try {
+            $client->handleCallback(['state' => $request->state, 'code' => 'code-1']);
+            $this->fail('callback survived disconnect');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('invalid_state', $e->getErrorCode());
+        }
+        $this->assertNull($client->getTokens());
+        $this->assertCount(1, $this->history);
+    }
+
+    public function testRejectedOldRegistrationDoesNotDeleteNewRegistration(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(['client_id_metadata_document_supported' => false]),
+            self::json(['client_id' => 'dcr-1', 'client_secret' => 's', 'client_secret_expires_at' => 0], 201),
+            self::tokens(),
+            self::json(['error' => 'invalid_client'], 401),
+        ]);
+        $this->signIn($client);
+
+        $registrationKey = 'kinde-agent:registration:' . sha1(self::ISSUER . "\n" . 'http://127.0.0.1:8765/callback');
+        $this->store->data[$registrationKey] = (string) json_encode([
+            'client_id' => 'dcr-2',
+            'client_secret' => 'new-secret',
+            'client_secret_expires_at' => 0,
+        ]);
+
+        $this->assertNull($client->getAccessToken(true));
+        $this->assertSame('dcr-2', $client->createAuthorizationRequest()->clientId);
+        $this->assertCount(4, $this->history);
+    }
+
+    public function testPostEndpointsRespectThePrivateNetworkSetting(): void
+    {
+        $transport = new AgentHttp($this->http([]));
+        foreach ([
+            static function (AgentHttp $http): void { $http->postForm('https://127.0.0.1/token', ['token' => 'x'], 'token'); },
+            static function (AgentHttp $http): void { $http->postJson('https://127.0.0.1/register', ['client_name' => 'x'], 'register'); },
+        ] as $post) {
+            try {
+                $post($transport);
+                $this->fail('private endpoint accepted');
+            } catch (AgentAuthException $e) {
+                $this->assertSame('private_network_blocked', $e->getErrorCode());
+            }
+        }
+        $this->assertSame([], $this->history);
+
+        $allowed = new AgentHttp($this->http([self::json([]), self::json([])]));
+        $allowed->postForm('https://127.0.0.1/token', ['token' => 'x'], 'token', true);
+        $allowed->postJson('https://127.0.0.1/register', ['client_name' => 'x'], 'register', true);
+        $this->assertCount(2, $this->history);
+    }
+
+    public function testDnsValidationChecksEveryAddressBeforeSending(): void
+    {
+        $transport = new AgentHttp(
+            $this->http([]),
+            10.0,
+            static function (string $host): array { return ['8.8.8.8', '10.0.0.1']; }
+        );
+
+        try {
+            $transport->getJson('https://metadata.example.test/document', 'metadata');
+            $this->fail('mixed public and private DNS answers accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('private_network_blocked', $e->getErrorCode());
+        }
+        $this->assertSame([], $this->history);
+    }
+
+    public function testPublicDnsAddressIsPinnedAndResponseIsBounded(): void
+    {
+        if (!defined('CURLOPT_RESOLVE')) {
+            $this->markTestSkipped('cURL is required to pin the resolved address.');
+        }
+        $transport = new AgentHttp(
+            $this->http([self::json(['ok' => true])]),
+            10.0,
+            static function (string $host): array { return ['8.8.8.8']; }
+        );
+
+        [$status, $body] = $transport->getJson('https://metadata.example.test/document', 'metadata');
+
+        $this->assertSame(200, $status);
+        $this->assertTrue($body['ok']);
+        $this->assertFalse($this->history[0]['options']['stream']);
+        $this->assertContains('metadata.example.test:443:8.8.8.8', $this->history[0]['options']['curl'][CURLOPT_RESOLVE]);
+        $this->assertTrue($this->history[0]['options']['curl'][CURLOPT_FRESH_CONNECT]);
+    }
+
+    public function testOversizedResponseIsStoppedAfterTheLimit(): void
+    {
+        $response = new Response(200, [], str_repeat('x', 1048577));
+        $transport = new AgentHttp($this->http([$response]));
+
+        try {
+            $transport->getJson('https://metadata.example.test/document', 'metadata', true);
+            $this->fail('oversized response accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('response_too_large', $e->getErrorCode(), $e->getMessage());
+        }
+    }
+
+    public function testPublicIpv6LiteralSkipsDnsAndPrivateIpv6IsBlocked(): void
+    {
+        $transport = new AgentHttp(
+            $this->http([self::json(['ok' => true])]),
+            10.0,
+            static function (string $host): array {
+                throw new \RuntimeException('IP literals must not be resolved.');
+            }
+        );
+        [$status] = $transport->getJson('https://[2606:4700:4700::1111]/document', 'metadata');
+        $this->assertSame(200, $status);
+
+        try {
+            $transport->getJson('https://[::1]/document', 'metadata');
+            $this->fail('private IPv6 address accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('private_network_blocked', $e->getErrorCode());
+        }
+        $this->assertCount(1, $this->history);
+    }
+
+    public function testResponseReadFailureIsNetworkError(): void
+    {
+        $body = \GuzzleHttp\Psr7\FnStream::decorate(\GuzzleHttp\Psr7\Utils::streamFor('{}'), [
+            'read' => static function (int $length): string {
+                throw new \RuntimeException('read failed');
+            },
+        ]);
+        $transport = new AgentHttp($this->http([new Response(200, [], $body)]));
+
+        try {
+            $transport->getJson('https://metadata.example.test/document', 'metadata', true);
+            $this->fail('read failure accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('network_error', $e->getErrorCode());
+            $this->assertInstanceOf(\RuntimeException::class, $e->getPrevious());
+        }
+    }
+
+    public function testDefaultCurlTransportEnforcesResponseSizeDuringTransfer(): void
+    {
+        if (!function_exists('proc_open')) {
+            $this->markTestSkipped('proc_open is required for the local HTTP server.');
+        }
+        $serverCode = <<<'PHP'
+$server = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+if ($server === false) { fwrite(STDERR, $error); exit(1); }
+echo stream_socket_get_name($server, false), "\n";
+$client = stream_socket_accept($server, 10);
+if ($client === false) { exit(2); }
+while (($line = fgets($client)) !== false && trim($line) !== '') {}
+fwrite($client, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n");
+$payload = '{"v":"' . str_repeat('x', (int) $argv[1] - 8) . '"}';
+for ($offset = 0; $offset < strlen($payload);) {
+    $written = @fwrite($client, substr($payload, $offset, 8192));
+    if ($written === false || $written === 0) { break; }
+    $offset += $written;
+}
+fclose($client);
+fclose($server);
+PHP;
+        foreach ([1048576, 1048577] as $size) {
+            $process = proc_open([PHP_BINARY, '-r', $serverCode, (string) $size], [
+                0 => ['pipe', 'r'],
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ], $pipes);
+            $this->assertIsResource($process);
+            try {
+                $address = trim((string) fgets($pipes[1]));
+                $this->assertMatchesRegularExpression('/^127\.0\.0\.1:\d+$/', $address);
+                $oauth = new AgentOAuth(null, true, 5.0);
+                $property = new \ReflectionProperty(AgentOAuth::class, 'http');
+                if (PHP_VERSION_ID < 80100) {
+                    $property->setAccessible(true);
+                }
+                $transport = $property->getValue($oauth);
+                try {
+                    [$status, $body] = $transport->getJson('http://' . $address . '/document', 'metadata', true);
+                    $this->assertSame(1048576, $size, 'oversized response accepted');
+                    $this->assertSame(200, $status);
+                    $this->assertSame($size - 8, strlen($body['v']));
+                } catch (AgentAuthException $e) {
+                    $this->assertSame(1048577, $size, $e->getMessage());
+                    $this->assertSame('response_too_large', $e->getErrorCode(), $e->getMessage());
+                }
+            } finally {
+                foreach ($pipes as $pipe) {
+                    fclose($pipe);
+                }
+                proc_terminate($process);
+                proc_close($process);
+            }
+        }
+    }
+
+    public function testDefaultCurlTransportPinsTheConnectionAddress(): void
+    {
+        if (gethostbyname('agent-rebinding.test') !== '127.0.0.1') {
+            $this->markTestSkipped('Requires agent-rebinding.test mapped to loopback.');
+        }
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
+        $this->assertIsResource($server, $error);
+        try {
+            $address = stream_socket_get_name($server, false);
+            $port = (int) substr(strrchr($address, ':'), 1);
+            $oauth = new AgentOAuth(null, false, 1.0);
+            $httpProperty = new \ReflectionProperty(AgentOAuth::class, 'http');
+            $resolverProperty = new \ReflectionProperty(AgentHttp::class, 'resolver');
+            if (PHP_VERSION_ID < 80100) {
+                $httpProperty->setAccessible(true);
+                $resolverProperty->setAccessible(true);
+            }
+            $transport = $httpProperty->getValue($oauth);
+            $resolverProperty->setValue($transport, static function (string $host): array {
+                return ['8.8.8.8'];
+            });
+            try {
+                $transport->getJson('https://agent-rebinding.test:' . $port . '/document', 'metadata');
+                $this->fail('unexpected response from pinned address');
+            } catch (AgentAuthException $e) {
+                $this->assertSame('network_error', $e->getErrorCode());
+            }
+            $connection = @stream_socket_accept($server, 0);
+            if (is_resource($connection)) {
+                fclose($connection);
+                $this->fail('the transport connected to the rebinding address');
+            }
+            $this->assertFalse($connection);
+        } finally {
+            fclose($server);
+        }
+    }
+}
