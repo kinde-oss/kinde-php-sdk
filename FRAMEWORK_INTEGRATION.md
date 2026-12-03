@@ -202,13 +202,13 @@ services:
             $clientSecret: '%env(KINDE_CLIENT_SECRET)%'
             $redirectUri: '%env(KINDE_REDIRECT_URI)%'
             $logoutRedirectUri: '%env(KINDE_LOGOUT_REDIRECT_URI)%'
-            $grantType: '%env(KINDE_GRANT_TYPE)%'
-            $scopes: '%env(KINDE_SCOPES)%'
 
     Kinde\KindeSDK\Frameworks\Symfony\KindeAuthController:
         autowire: true
         autoconfigure: true
 ```
+
+The grant type and scopes are not bound here. The SDK reads `KINDE_GRANT_TYPE` and `KINDE_SCOPES` from the environment when they are set, and otherwise uses `authorization_code` and `openid profile email offline`.
 
 **Configuration**:
 Set environment variables in your `.env` file:
