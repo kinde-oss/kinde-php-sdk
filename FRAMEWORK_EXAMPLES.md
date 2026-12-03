@@ -23,7 +23,7 @@ return [
 
 ### Routes (Auto-registered)
 ```php
-// These routes are automatically registered:
+// These routes are automatically registered in the web middleware group:
 // GET /auth/login
 // GET /auth/callback  
 // GET /auth/register
@@ -46,13 +46,13 @@ Route::middleware('kinde.auth:read:users')->group(function () {
 });
 ```
 
-### Blade Components
+### Blade Templates
 ```blade
-{{-- Login button --}}
-<x-kinde::login-button text="Sign in with Kinde" />
+{{-- Login link --}}
+<a href="{{ route('kinde.login') }}">Sign in with Kinde</a>
 
-{{-- Logout button --}}
-<x-kinde::logout-button />
+{{-- Logout link --}}
+<a href="{{ route('kinde.logout') }}">Sign out</a>
 
 {{-- User info view --}}
 @if(session('kinde_authenticated'))
@@ -96,6 +96,28 @@ kinde_sdk:
     resource: 'Kinde\KindeSDK\Frameworks\Symfony\KindeAuthController'
     type: attribute
 ```
+
+### Services
+
+The route import does not register the controller as a service. Its constructor needs `KindeClientSDK`, so register both as services, or requests to the `/auth/*` routes fail:
+
+```yaml
+# config/services.yaml
+services:
+    Kinde\KindeSDK\KindeClientSDK:
+        arguments:
+            $domain: '%env(KINDE_DOMAIN)%'
+            $clientId: '%env(KINDE_CLIENT_ID)%'
+            $clientSecret: '%env(KINDE_CLIENT_SECRET)%'
+            $redirectUri: '%env(KINDE_REDIRECT_URI)%'
+            $logoutRedirectUri: '%env(KINDE_LOGOUT_REDIRECT_URI)%'
+
+    Kinde\KindeSDK\Frameworks\Symfony\KindeAuthController:
+        autowire: true
+        autoconfigure: true
+```
+
+The grant type and scopes are not bound here. The SDK reads `KINDE_GRANT_TYPE` and `KINDE_SCOPES` from the environment when they are set, and otherwise uses `authorization_code` and `openid profile email offline`.
 
 
 

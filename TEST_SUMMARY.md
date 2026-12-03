@@ -97,27 +97,27 @@ This document provides a comprehensive overview of all tests and examples create
 #### Symfony Framework Example (`examples/symfony/ExampleController.php`)
 
 **OAuth Routes:**
-- ✅ `@Route("/", name="home")` - Home page
-- ✅ `@Route("/auth/login", name="kinde_login")` - Login
-- ✅ `@Route("/auth/callback", name="kinde_callback")` - Callback
-- ✅ `@Route("/dashboard", name="dashboard")` - Dashboard
-- ✅ `@Route("/auth/user-info", name="kinde_user_info")` - User info
-- ✅ `@Route("/auth/portal", name="kinde_portal")` - Portal
-- ✅ `@Route("/auth/logout", name="kinde_logout")` - Logout
-- ✅ `@Route("/auth/register", name="kinde_register")` - Register
-- ✅ `@Route("/auth/create-org", name="kinde_create_org")` - Create org
+- ✅ `#[Route('/', name: 'home')]` - Home page
+- ✅ `#[Route('/auth/login', name: 'kinde_login')]` - Login
+- ✅ `#[Route('/auth/callback', name: 'kinde_callback')]` - Callback
+- ✅ `#[Route('/dashboard', name: 'dashboard')]` - Dashboard
+- ✅ `#[Route('/auth/user-info', name: 'kinde_user_info')]` - User info
+- ✅ `#[Route('/auth/portal', name: 'kinde_portal')]` - Portal
+- ✅ `#[Route('/auth/logout', name: 'kinde_logout')]` - Logout
+- ✅ `#[Route('/auth/register', name: 'kinde_register')]` - Register
+- ✅ `#[Route('/auth/create-org', name: 'kinde_create_org')]` - Create org
 
 **Management API Routes:**
-- ✅ `@Route("/api/users", methods={"GET"})` - List users
-- ✅ `@Route("/api/users", methods={"POST"})` - Create user
-- ✅ `@Route("/api/organizations", methods={"GET"})` - List organizations
-- ✅ `@Route("/api/organizations", methods={"POST"})` - Create organization
-- ✅ `@Route("/api/applications", methods={"GET"})` - List applications
-- ✅ `@Route("/api/roles", methods={"GET"})` - List roles
-- ✅ `@Route("/api/permissions", methods={"GET"})` - List permissions
-- ✅ `@Route("/api/feature-flags", methods={"GET"})` - List feature flags
-- ✅ `@Route("/api/user-profile", methods={"GET"})` - Get user profile
-- ✅ `@Route("/api/users/bulk", methods={"POST"})` - Bulk user creation
+- ✅ `#[Route('/api/users', methods: ['GET'])]` - List users
+- ✅ `#[Route('/api/users', methods: ['POST'])]` - Create user
+- ✅ `#[Route('/api/organizations', methods: ['GET'])]` - List organizations
+- ✅ `#[Route('/api/organizations', methods: ['POST'])]` - Create organization
+- ✅ `#[Route('/api/applications', methods: ['GET'])]` - List applications
+- ✅ `#[Route('/api/roles', methods: ['GET'])]` - List roles
+- ✅ `#[Route('/api/permissions', methods: ['GET'])]` - List permissions
+- ✅ `#[Route('/api/feature-flags', methods: ['GET'])]` - List feature flags
+- ✅ `#[Route('/api/user-profile', methods: ['GET'])]` - Get user profile
+- ✅ `#[Route('/api/users/bulk', methods: ['POST'])]` - Bulk user creation
 
 #### CodeIgniter Framework Example (`examples/codeigniter/ExampleController.php`)
 

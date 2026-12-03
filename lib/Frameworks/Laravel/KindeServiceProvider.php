@@ -77,7 +77,6 @@ class KindeServiceProvider extends ServiceProvider
         ], 'kinde-config');
 
         $this->loadRoutesFrom(__DIR__.'/../../../routes/auth.php');
-        $this->loadViewsFrom(__DIR__.'/../../../resources/views', 'kinde');
 
         // Share Kinde data with Inertia if Inertia is available
         if (class_exists(Inertia::class)) {
