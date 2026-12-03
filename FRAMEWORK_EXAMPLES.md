@@ -97,6 +97,28 @@ kinde_sdk:
     type: attribute
 ```
 
+### Services
+
+The route import does not register the controller as a service. Its constructor needs `KindeClientSDK`, so register both as services, or requests to the `/auth/*` routes fail:
+
+```yaml
+# config/services.yaml
+services:
+    Kinde\KindeSDK\KindeClientSDK:
+        arguments:
+            $domain: '%env(KINDE_DOMAIN)%'
+            $clientId: '%env(KINDE_CLIENT_ID)%'
+            $clientSecret: '%env(KINDE_CLIENT_SECRET)%'
+            $redirectUri: '%env(KINDE_REDIRECT_URI)%'
+            $logoutRedirectUri: '%env(KINDE_LOGOUT_REDIRECT_URI)%'
+            $grantType: '%env(KINDE_GRANT_TYPE)%'
+            $scopes: '%env(KINDE_SCOPES)%'
+
+    Kinde\KindeSDK\Frameworks\Symfony\KindeAuthController:
+        autowire: true
+        autoconfigure: true
+```
+
 
 
 ### Twig Templates
