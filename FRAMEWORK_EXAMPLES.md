@@ -23,7 +23,7 @@ return [
 
 ### Routes (Auto-registered)
 ```php
-// These routes are automatically registered:
+// These routes are automatically registered in the web middleware group:
 // GET /auth/login
 // GET /auth/callback  
 // GET /auth/register
@@ -46,13 +46,13 @@ Route::middleware('kinde.auth:read:users')->group(function () {
 });
 ```
 
-### Blade Components
+### Blade Templates
 ```blade
-{{-- Login button --}}
-<x-kinde::login-button text="Sign in with Kinde" />
+{{-- Login link --}}
+<a href="{{ route('kinde.login') }}">Sign in with Kinde</a>
 
-{{-- Logout button --}}
-<x-kinde::logout-button />
+{{-- Logout link --}}
+<a href="{{ route('kinde.logout') }}">Sign out</a>
 
 {{-- User info view --}}
 @if(session('kinde_authenticated'))

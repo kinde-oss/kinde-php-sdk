@@ -28,19 +28,18 @@ Create framework-specific packages that provide ready-to-use authentication hand
 - ✅ Session management
 - ✅ Built-in Laravel framework integration
 - ✅ Automatic route registration
-- ✅ Blade components
 
 **Usage**:
 ```bash
 composer require kinde-oss/kinde-auth-php
 ```
 
-**Register the service provider in `config/app.php`:**
+**Register the service provider in `bootstrap/providers.php`** (the package is not auto-discovered):
 ```php
-'providers' => [
-    // ... other providers
+return [
+    App\Providers\AppServiceProvider::class,
     Kinde\KindeSDK\Frameworks\Laravel\KindeServiceProvider::class,
-],
+];
 ```
 
 **Publish the configuration:**
@@ -48,13 +47,18 @@ composer require kinde-oss/kinde-auth-php
 php artisan vendor:publish --tag=kinde-config
 ```
 
-**Register middleware in `app/Http/Kernel.php`:**
+**Register the middleware alias in `bootstrap/app.php`:**
 ```php
-protected $middlewareAliases = [
-    // ... other middleware
-    'kinde.auth' => \Kinde\KindeSDK\Frameworks\Laravel\Middleware\KindeAuthMiddleware::class,
-];
+->withMiddleware(function (Middleware $middleware): void {
+    $middleware->alias([
+        'kinde.auth' => \Kinde\KindeSDK\Frameworks\Laravel\Middleware\KindeAuthMiddleware::class,
+    ]);
+})
 ```
+
+**Routes**:
+
+The service provider registers the auth routes under `/auth/*` in the `web` middleware group. The prefix is fixed. The auth controller redirects to routes named `home` and `dashboard`, so your application must define both.
 
 **Configuration**:
 ```php
@@ -84,10 +88,10 @@ Route::middleware('kinde.auth:read:users')->group(function () {
 });
 ```
 
-**Blade Components**:
+**Login and logout links**:
 ```blade
-<x-kinde::login-button text="Sign in with Kinde" />
-<x-kinde::logout-button />
+<a href="{{ route('kinde.login') }}">Sign in with Kinde</a>
+<a href="{{ route('kinde.logout') }}">Sign out</a>
 ```
 
 ### 2. CodeIgniter Integration
@@ -161,12 +165,12 @@ KINDE_SCOPES=openid profile email offline
 - ✅ Portal integration
 - ✅ Security voter for permission checks
 
+**Requirements**: Symfony 6.4 or later. The controller's routes are declared with `#[Route]` attributes.
+
 **Usage**:
 ```bash
 composer require kinde-oss/kinde-auth-php
 ```
-
-
 
 **Register routes in `config/routes.yaml`:**
 ```yaml

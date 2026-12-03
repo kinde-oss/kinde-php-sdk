@@ -66,11 +66,10 @@ public function portal(Request $request): RedirectResponse
 
 #### Route
 ```yaml
-# config/routes.yaml
-kinde_auth:
-    resource: '@KindeAuthBundle/Controller/'
-    type: annotation
-    prefix: /auth
+# config/routes/kinde_sdk.yaml
+kinde_sdk:
+    resource: 'Kinde\KindeSDK\Frameworks\Symfony\KindeAuthController'
+    type: attribute
 ```
 
 #### Usage
@@ -90,9 +89,7 @@ kinde_auth:
 
 #### Controller Method
 ```php
-/**
- * @Route("/auth/portal", name="kinde_portal")
- */
+#[Route('/auth/portal', name: 'kinde_portal')]
 public function portal(Request $request): RedirectResponse
 {
     if (!$this->kindeClient->isAuthenticated) {
