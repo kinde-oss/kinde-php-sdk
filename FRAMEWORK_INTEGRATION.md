@@ -210,6 +210,10 @@ services:
 
 The grant type and scopes are not bound here. They default to `authorization_code` and `openid profile email offline`. To change them, set `KINDE_GRANT_TYPE` and `KINDE_SCOPES` in your `.env` file; the SDK reads them from `$_ENV`, which Symfony fills from `.env`.
 
+**Routes and templates your application must provide:**
+
+The controller redirects to routes named `home` and `dashboard`, so your application must define both. `home` is used after logout and on errors, and `dashboard` after a successful login. The `/auth/user-info` route renders `kinde/user-info.html.twig` from your application's templates.
+
 **Configuration**:
 Set environment variables in your `.env` file:
 ```env
