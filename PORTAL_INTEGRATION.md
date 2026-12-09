@@ -92,7 +92,7 @@ services:
         autoconfigure: true
 ```
 
-The grant type and scopes are not bound here. The SDK reads `KINDE_GRANT_TYPE` and `KINDE_SCOPES` from the environment when they are set, and otherwise uses `authorization_code` and `openid profile email offline`.
+The grant type and scopes are not bound here. They default to `authorization_code` and `openid profile email offline`. To change them, set `KINDE_GRANT_TYPE` and `KINDE_SCOPES` in your `.env` file; the SDK reads them from `$_ENV`, which Symfony fills from `.env`.
 
 #### Usage
 ```twig
