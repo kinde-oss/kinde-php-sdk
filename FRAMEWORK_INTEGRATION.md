@@ -34,7 +34,9 @@ Create framework-specific packages that provide ready-to-use authentication hand
 composer require kinde-oss/kinde-auth-php
 ```
 
-**Register the service provider in `bootstrap/providers.php`** (the package is not auto-discovered):
+**Register the service provider** (the package is not auto-discovered).
+
+Laravel 11 and later, in `bootstrap/providers.php`:
 ```php
 return [
     App\Providers\AppServiceProvider::class,
@@ -42,18 +44,36 @@ return [
 ];
 ```
 
+Laravel 10 and earlier, in `config/app.php`:
+```php
+'providers' => [
+    // ... other providers
+    Kinde\KindeSDK\Frameworks\Laravel\KindeServiceProvider::class,
+],
+```
+
 **Publish the configuration:**
 ```bash
 php artisan vendor:publish --tag=kinde-config
 ```
 
-**Register the middleware alias in `bootstrap/app.php`:**
+**Register the `kinde.auth` middleware alias.**
+
+Laravel 11 and later, in `bootstrap/app.php`:
 ```php
 ->withMiddleware(function (Middleware $middleware): void {
     $middleware->alias([
         'kinde.auth' => \Kinde\KindeSDK\Frameworks\Laravel\Middleware\KindeAuthMiddleware::class,
     ]);
 })
+```
+
+Laravel 10 and earlier, in `app/Http/Kernel.php`:
+```php
+protected $middlewareAliases = [
+    // ... other middleware
+    'kinde.auth' => \Kinde\KindeSDK\Frameworks\Laravel\Middleware\KindeAuthMiddleware::class,
+];
 ```
 
 **Routes**:

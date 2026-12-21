@@ -115,12 +115,22 @@ $org = $management->organizations->createOrganization([
 composer require kinde-oss/kinde-auth-php
 ```
 
-**Register the service provider in `bootstrap/providers.php`** (the package is not auto-discovered):
+**Register the service provider** (the package is not auto-discovered).
+
+Laravel 11 and later, in `bootstrap/providers.php`:
 ```php
 return [
     App\Providers\AppServiceProvider::class,
     Kinde\KindeSDK\Frameworks\Laravel\KindeServiceProvider::class,
 ];
+```
+
+Laravel 10 and earlier, in `config/app.php`:
+```php
+'providers' => [
+    // ... other providers
+    Kinde\KindeSDK\Frameworks\Laravel\KindeServiceProvider::class,
+],
 ```
 
 **Publish the configuration:**
