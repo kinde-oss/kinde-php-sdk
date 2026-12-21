@@ -66,12 +66,33 @@ public function portal(Request $request): RedirectResponse
 
 #### Route
 ```yaml
-# config/routes.yaml
-kinde_auth:
-    resource: '@KindeAuthBundle/Controller/'
-    type: annotation
-    prefix: /auth
+# config/routes/kinde_sdk.yaml
+kinde_sdk:
+    resource: 'Kinde\KindeSDK\Frameworks\Symfony\KindeAuthController'
+    type: attribute
 ```
+
+#### Services
+
+The route import does not register the controller as a service. Its constructor needs `KindeClientSDK`, so register both as services, or requests to the `/auth/*` routes fail:
+
+```yaml
+# config/services.yaml
+services:
+    Kinde\KindeSDK\KindeClientSDK:
+        arguments:
+            $domain: '%env(KINDE_DOMAIN)%'
+            $clientId: '%env(KINDE_CLIENT_ID)%'
+            $clientSecret: '%env(KINDE_CLIENT_SECRET)%'
+            $redirectUri: '%env(KINDE_REDIRECT_URI)%'
+            $logoutRedirectUri: '%env(KINDE_LOGOUT_REDIRECT_URI)%'
+
+    Kinde\KindeSDK\Frameworks\Symfony\KindeAuthController:
+        autowire: true
+        autoconfigure: true
+```
+
+The grant type and scopes are not bound here. They default to `authorization_code` and `openid profile email offline`. To change them, set `KINDE_GRANT_TYPE` and `KINDE_SCOPES` in your `.env` file; the SDK reads them from `$_ENV`, which Symfony fills from `.env`.
 
 #### Usage
 ```twig
@@ -90,9 +111,7 @@ kinde_auth:
 
 #### Controller Method
 ```php
-/**
- * @Route("/auth/portal", name="kinde_portal")
- */
+#[Route('/auth/portal', name: 'kinde_portal')]
 public function portal(Request $request): RedirectResponse
 {
     if (!$this->kindeClient->isAuthenticated) {
