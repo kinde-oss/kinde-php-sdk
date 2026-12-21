@@ -202,4 +202,41 @@ class Utils
         }
         return $target;
     }
+
+    /**
+     * Decodes a reauth_state value (base64-encoded JSON) into login parameters.
+     *
+     * The value arrives in the callback URL and is not signed, so only the
+     * given keys are kept, and only when their value is a non-empty string.
+     * Anything else, including a value that cannot be decoded, is ignored.
+     *
+     * @param mixed    $reauthState The raw reauth_state query value.
+     * @param string[] $allowedKeys The parameter names to keep.
+     *
+     * @return array<string, string> The allowed parameters found in the value.
+     */
+    static public function parseReauthState($reauthState, array $allowedKeys)
+    {
+        if (!is_string($reauthState) || $reauthState === '') {
+            return [];
+        }
+
+        $decoded = base64_decode(strtr($reauthState, '-_', '+/'));
+        if ($decoded === false) {
+            return [];
+        }
+
+        $params = json_decode($decoded, true);
+        if (!is_array($params)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($allowedKeys as $key) {
+            if (isset($params[$key]) && is_string($params[$key]) && $params[$key] !== '') {
+                $result[$key] = $params[$key];
+            }
+        }
+        return $result;
+    }
 }

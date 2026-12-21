@@ -10,12 +10,18 @@ use Kinde\KindeSDK\KindeClientSDK;
 use Kinde\KindeSDK\OAuthException;
 use Kinde\KindeSDK\Sdk\Exceptions\LoginRequiredException;
 use Kinde\KindeSDK\Sdk\Exceptions\UnmetAuthenticationRequirementsException;
+use Kinde\KindeSDK\Sdk\Utils\Utils;
 use Inertia\Inertia;
 use Inertia\Response;
 use Exception;
 
 class KindeAuthController extends Controller
 {
+    /**
+     * Query parameters that may be passed on to a Kinde login or registration.
+     */
+    private const LOGIN_PARAMS = ['org_code', 'org_name', 'is_create_org', 'invitation_code'];
+
     protected KindeClientSDK $kindeClient;
 
     public function __construct(KindeClientSDK $kindeClient)
@@ -28,7 +34,7 @@ class KindeAuthController extends Controller
      */
     public function login(Request $request): RedirectResponse
     {
-        $additionalParams = $request->only(['org_code', 'org_name', 'is_create_org', 'invitation_code']);
+        $additionalParams = $request->only(self::LOGIN_PARAMS);
         
         // When invitation_code is present, use registration flow
         if (!empty($additionalParams['invitation_code']) && !isset($additionalParams['prompt'])) {
@@ -54,29 +60,26 @@ class KindeAuthController extends Controller
         $errorParam = $request->query('error');
         if ($errorParam) {
             if (strtolower($errorParam) === 'login_link_expired') {
-                $reauthState = $request->query('reauth_state');
-                $additionalParams = [];
-                
-                if ($reauthState) {
-                    $decodedAuthState = base64_decode($reauthState);
-                    try {
-                        $reauthStateArr = json_decode($decodedAuthState, true, 512, JSON_THROW_ON_ERROR);
-                        if ($reauthStateArr && is_array($reauthStateArr)) {
-                            // Pass the decoded parameters directly to the SDK
-                            $additionalParams = $reauthStateArr;
-                        }
-                    } catch (\JsonException $ex) {
-                        // Log error but continue with login attempt
-                        \Log::warning('Failed to parse reauth_state in callback', [
-                            'error' => $ex->getMessage()
-                        ]);
-                    }
+                // reauth_state comes from the URL and is not signed, so keep only
+                // the parameters the login route itself accepts.
+                $additionalParams = Utils::parseReauthState(
+                    $request->query('reauth_state'),
+                    self::LOGIN_PARAMS
+                );
+
+                // When invitation_code is present, use registration flow
+                if (!empty($additionalParams['invitation_code'])) {
+                    $additionalParams['prompt'] = 'create';
                 }
-                
-                // Pass parameters to SDK login, which will call exit() and redirect
-                $this->kindeClient->login($additionalParams);
-                
-                // Fallback return (unreachable due to exit() above, but included for code completeness)
+
+                try {
+                    // The SDK login redirects to Kinde and exits
+                    $this->kindeClient->login($additionalParams);
+                } catch (Exception $e) {
+                    return redirect()->route('home')->withErrors(['auth' => $e->getMessage()]);
+                }
+
+                // Fallback return (unreachable when the SDK redirects)
                 return redirect()->route('home');
             }
             // getToken() validates the state and raises the step-up errors below
@@ -123,7 +126,7 @@ class KindeAuthController extends Controller
      */
     public function register(Request $request): RedirectResponse
     {
-        $additionalParams = $request->only(['org_code', 'org_name', 'is_create_org', 'invitation_code']);
+        $additionalParams = $request->only(self::LOGIN_PARAMS);
         
         try {
             $result = $this->kindeClient->register($additionalParams);

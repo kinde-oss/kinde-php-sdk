@@ -243,4 +243,83 @@ class UtilsTest extends KindeTestCase
         $this->assertEquals('integer', Utils::$listType['i']);
         $this->assertEquals('boolean', Utils::$listType['b']);
     }
+
+    // =========================================================================
+    // Reauth State Parsing Tests
+    // =========================================================================
+
+    private const REAUTH_KEYS = ['org_code', 'org_name', 'is_create_org', 'invitation_code'];
+
+    private function encodeReauthState($value): string
+    {
+        return base64_encode(json_encode($value));
+    }
+
+    public function testParseReauthStateKeepsAllowedKeys(): void
+    {
+        $state = $this->encodeReauthState(['org_code' => 'org_123', 'invitation_code' => 'inv_1']);
+
+        $this->assertSame(
+            ['org_code' => 'org_123', 'invitation_code' => 'inv_1'],
+            Utils::parseReauthState($state, self::REAUTH_KEYS)
+        );
+    }
+
+    public function testParseReauthStateDropsRedirectUriAndOtherKeys(): void
+    {
+        $state = $this->encodeReauthState([
+            'org_code' => 'org_123',
+            'redirect_uri' => 'https://evil.example/callback',
+            'prompt' => 'none',
+            'login_hint' => 'someone@example.com',
+            'not_a_kinde_param' => 'x',
+        ]);
+
+        $this->assertSame(['org_code' => 'org_123'], Utils::parseReauthState($state, self::REAUTH_KEYS));
+    }
+
+    public function testParseReauthStateDropsNonStringAndEmptyValues(): void
+    {
+        $state = $this->encodeReauthState([
+            'org_code' => ['nested'],
+            'org_name' => 42,
+            'is_create_org' => true,
+            'invitation_code' => '',
+        ]);
+
+        $this->assertSame([], Utils::parseReauthState($state, self::REAUTH_KEYS));
+    }
+
+    public function testParseReauthStateAcceptsUrlSafeBase64(): void
+    {
+        $state = rtrim(strtr($this->encodeReauthState(['org_name' => 'a??>b~~']), '+/', '-_'), '=');
+
+        $this->assertSame(['org_name' => 'a??>b~~'], Utils::parseReauthState($state, self::REAUTH_KEYS));
+    }
+
+    public function testParseReauthStateReturnsEmptyArrayForInvalidInput(): void
+    {
+        $invalid = [
+            'null' => null,
+            'empty string' => '',
+            'array' => ['org_code' => 'org_123'],
+            'not base64' => '%%%',
+            'not json' => base64_encode('not json'),
+            'json string' => base64_encode('"org_123"'),
+            'json number' => base64_encode('5'),
+        ];
+
+        foreach ($invalid as $label => $value) {
+            $this->assertSame([], Utils::parseReauthState($value, self::REAUTH_KEYS), $label);
+        }
+    }
+
+    public function testParseReauthStateResultPassesAdditionalParameterValidation(): void
+    {
+        $state = $this->encodeReauthState(['org_code' => 'org_123', 'unknown' => ['x'], 'redirect_uri' => 5]);
+
+        $params = Utils::parseReauthState($state, self::REAUTH_KEYS);
+
+        $this->assertSame($params, Utils::checkAdditionalParameters($params));
+    }
 }
