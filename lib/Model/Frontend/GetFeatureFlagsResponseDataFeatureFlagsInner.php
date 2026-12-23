@@ -62,7 +62,7 @@ class GetFeatureFlagsResponseDataFeatureFlagsInner implements ModelInterface, Ar
         'name' => 'string',
         'key' => 'string',
         'type' => 'string',
-        'value' => '\Kinde\KindeSDK\Model\Frontend\GetFeatureFlagsResponseDataFeatureFlagsInnerValue'
+        'value' => 'mixed'
     ];
 
     /**
@@ -429,7 +429,7 @@ class GetFeatureFlagsResponseDataFeatureFlagsInner implements ModelInterface, Ar
     /**
      * Gets value
      *
-     * @return \Kinde\KindeSDK\Model\Frontend\GetFeatureFlagsResponseDataFeatureFlagsInnerValue|null
+     * @return mixed|null
      */
     public function getValue()
     {
@@ -439,7 +439,7 @@ class GetFeatureFlagsResponseDataFeatureFlagsInner implements ModelInterface, Ar
     /**
      * Sets value
      *
-     * @param \Kinde\KindeSDK\Model\Frontend\GetFeatureFlagsResponseDataFeatureFlagsInnerValue|null $value value
+     * @param mixed|null $value value
      *
      * @return self
      */
