@@ -3,6 +3,8 @@
 namespace Kinde\KindeSDK\Tests\Unit;
 
 use Exception;
+use Kinde\KindeSDK\Model\Frontend\GetFeatureFlagsResponseData;
+use Kinde\KindeSDK\Model\Frontend\GetFeatureFlagsResponseDataFeatureFlagsInner;
 use Kinde\KindeSDK\Sdk\Enums\GrantType;
 use Kinde\KindeSDK\Sdk\Enums\StorageEnums;
 use Kinde\KindeSDK\Tests\Support\KindeTestCase;
@@ -597,6 +599,26 @@ class HasFeatureFlagsTest extends KindeTestCase
         $result = $this->client->hasFeatureFlags(['missing', 'existingFlag']);
 
         $this->assertFalse($result);
+    }
+
+    public function testTypedFlagGettersAcceptApiTypeNames(): void
+    {
+        $flags = array_map(fn (array $flag) => new GetFeatureFlagsResponseDataFeatureFlagsInner($flag), [
+            ['key' => 'darkMode', 'type' => 'Boolean', 'value' => true],
+            ['key' => 'theme', 'type' => 'String', 'value' => 'dark'],
+            ['key' => 'maxUsers', 'type' => 'Integer', 'value' => 100],
+        ]);
+        $data = new GetFeatureFlagsResponseData(['feature_flags' => $flags]);
+
+        $this->client->forceApi = true;
+        $this->client->setMockApiFeatureFlags($this->client->mapFeatureFlagsDataForTest($data));
+
+        $this->assertSame(
+            ['code' => 'darkMode', 'type' => 'boolean', 'value' => true, 'is_default' => false],
+            $this->client->getBooleanFlag('darkMode')
+        );
+        $this->assertSame('dark', $this->client->getStringFlag('theme')['value']);
+        $this->assertSame(100, $this->client->getIntegerFlag('maxUsers')['value']);
     }
 
     public function testApiFeatureFlagsAreMappedToInternalFormat(): void
