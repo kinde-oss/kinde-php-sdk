@@ -1027,6 +1027,7 @@ class KindeClientSDK
 
     /**
      * Converts flag type string to internal type code.
+     * The API returns capitalized names, such as "Boolean".
      *
      * @param string $type The flag type string
      * @return string The internal type code
@@ -1038,7 +1039,7 @@ class KindeClientSDK
             'string' => 's',
             'integer' => 'i'
         ];
-        return $typeMap[$type] ?? 's';
+        return $typeMap[strtolower($type)] ?? 's';
     }
 
     /**
