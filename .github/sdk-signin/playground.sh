@@ -3,7 +3,7 @@
 #   playground.sh up <worktree-dir>     start it (stops any running one first)
 #   playground.sh down                  stop it
 #   playground.sh logs                  show its log
-#   playground.sh waiting               after a timeout: is the app stuck on a call out, or not answering for its own reasons?
+#   playground.sh watch                 until the app stops: list its calls out that stay open 6 seconds or more
 # CHECK_PAGE=1 adds the sign-in tests' own page, /sdk-live-check (check-page/), without changing the worktree.
 # Kinde credentials come from secrets/kinde.env (never committed, never printed).
 # The port is bound to 127.0.0.1, so nothing is reachable from outside this machine.
@@ -17,15 +17,21 @@ cmd="${1:-}"
 case "$cmd" in
   down) docker rm -f "$NAME" >/dev/null 2>&1 || true; exit 0 ;;
   logs) docker logs "$NAME" 2>&1 | tail -n "${2:-80}"; exit 0 ;;
-  waiting)   # connection states and ports only, no addresses. In hex: 01BB is 443, 0035 is 53.
-    curl -s -o /dev/null -m 3 http://127.0.0.1:8000/ && echo "app: answers now" || echo "app: doesn't answer within 3s"
-    docker exec "$NAME" sh -c 'cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp' | awk '
-      BEGIN { st["01"]="open"; st["02"]="connecting"; st["08"]="closed by the other end"; port["01BB"]="Kinde (443)"; port["0035"]="DNS (53)" }
-      { n = split($3, r, ":"); if (($4 in st) && (r[n] in port)) c["app to " port[r[n]] ": " st[$4]]++ }
-      END { for (k in c) { print k " x" c[k]; any = 1 } if (!any) print "no calls out are open" }'
+  watch)   # run it beside the tests. States, ports and times only, no addresses. In hex: 01BB is 443, 0035 is 53.
+    { docker exec "$NAME" sh -c 'while :; do date -u "+NOW %s %H:%M:%S"; cat /proc/net/tcp /proc/net/tcp6 /proc/net/udp; sleep 2; done' 2>/dev/null || true; } | awk '
+      BEGIN { st["01"]="connected, waiting"; st["02"]="connecting"; st["08"]="closed by the other end"; port["01BB"]="Kinde (443)"; port["0035"]="DNS (53)" }
+      $1 == "NOW" { now = $2; clock = $3; next }
+      { n = split($3, r, ":"); if (!(($4 in st) && (r[n] in port))) next
+        k = $2 " " $3   # one connection
+        if (k in last && now - last[k] > 5) { show(k); delete first[k] }   # the port was used again later
+        if (!(k in first)) { first[k] = now; to[k] = port[r[n]]; how[k] = ""; was[k] = "" }
+        if ($4 != was[k]) { how[k] = how[k] (how[k] ? ", then " : "") st[$4] " from " clock; was[k] = $4 }
+        last[k] = now }
+      function show(k) { if (last[k] - first[k] >= 6) { print "app to " to[k] ", open " last[k] - first[k] "s: " how[k] " UTC"; any = 1 } }
+      END { for (k in first) show(k); if (!any) print "no call out stayed open for 6s" }'
     exit 0 ;;
   up) ;;
-  *) echo "usage: $0 up <worktree> | down | logs | waiting" >&2; exit 2 ;;
+  *) echo "usage: $0 up <worktree> | down | logs | watch" >&2; exit 2 ;;
 esac
 
 WT="$(cd "${2:?worktree dir}" && pwd)"

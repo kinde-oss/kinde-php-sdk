@@ -95,13 +95,13 @@ jobs:
                 sleep 3
               done
               if [ $ready = yes ]; then
+                "$CAL/kit/playground.sh" watch > "$out/waiting.log" 2>&1 &   # what the app waits on, for when a check times out
                 node "$CAL/kit/signin_tests.js" "$try" > "$out/run.log" 2>&1; failed=$?
               else
                 touch "$out/nostart"; failed=1
               fi
-              [ $failed = 0 ] || "$CAL/kit/playground.sh" waiting > "$out/waiting.log" 2>&1   # while it may still be stuck
               "$CAL/kit/playground.sh" logs 400 > "$out/playground.log" 2>&1   # after the tests, so it shows which request stalled
-              "$CAL/kit/playground.sh" down
+              "$CAL/kit/playground.sh" down; wait   # stopping the app ends the watch
               [ $failed = 0 ] && break
             done
           done
