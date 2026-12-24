@@ -1,0 +1,168 @@
+# Advisory sign-in check: runs the fixed P0-P11 tests on the PR and on the commit it branched from,
+# and reports only the checks the PR newly breaks. No model, no API cost.
+# Advisory: a broken check never fails the job, and it is not a required check. Results go in the job summary.
+# This repo is public, so its logs and artifacts are too: everything published goes through scrub.py first.
+name: sign-in check (advisory)
+
+on:
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-signin-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  signin:
+    # Fork PRs get no secrets, so they can't sign in to the test business. Never switch this to
+    # pull_request_target: that would run a fork's code with the test business's credentials.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Choose the work folder
+        run: echo "CAL=$RUNNER_TEMP/cal" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: sdk-checkout
+
+      - name: Lay out the kit as the scripts expect it (kit/, sdk/, secrets/, work/)
+        env:
+          KINDE_DOMAIN: ${{ secrets.SIGNIN_KINDE_DOMAIN }}
+          KINDE_CLIENT_ID: ${{ secrets.SIGNIN_KINDE_CLIENT_ID }}
+          KINDE_CLIENT_SECRET: ${{ secrets.SIGNIN_KINDE_CLIENT_SECRET }}
+          CAL_TEST_EMAIL: ${{ secrets.SIGNIN_TEST_EMAIL }}
+          CAL_TEST_PASSWORD: ${{ secrets.SIGNIN_TEST_PASSWORD }}
+          CAL_TEST2_EMAIL: ${{ secrets.SIGNIN_TEST2_EMAIL }}
+          CAL_TEST2_PASSWORD: ${{ secrets.SIGNIN_TEST2_PASSWORD }}
+          CAL_M2M_CLIENT_ID: ${{ secrets.SIGNIN_M2M_CLIENT_ID }}
+          CAL_M2M_CLIENT_SECRET: ${{ secrets.SIGNIN_M2M_CLIENT_SECRET }}
+        run: |
+          for v in KINDE_DOMAIN KINDE_CLIENT_ID KINDE_CLIENT_SECRET CAL_TEST_EMAIL CAL_TEST_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error title=Sign-in check::The test business's repository secrets aren't set up ($v is empty)"; exit 1; }
+          done
+          mkdir -p "$CAL/secrets" "$CAL/work" "$CAL/results"
+          cp -r sdk-checkout/.github/sdk-signin "$CAL/kit"
+          mv sdk-checkout "$CAL/sdk"
+          ( umask 077
+            for v in KINDE_DOMAIN KINDE_CLIENT_ID KINDE_CLIENT_SECRET CAL_TEST_EMAIL CAL_TEST_PASSWORD CAL_TEST2_EMAIL CAL_TEST2_PASSWORD CAL_M2M_CLIENT_ID CAL_M2M_CLIENT_SECRET; do
+              if [ -n "${!v}" ]; then echo "$v=${!v}"; fi   # an empty optional secret must not fail the step
+            done > "$CAL/secrets/kinde.env" )
+          chmod +x "$CAL"/kit/*.sh
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Install Playwright and Chromium
+        run: |
+          cd "$HOME" && npm install --no-save --silent playwright@1.65.2 && npx playwright install --with-deps chromium
+
+      - name: Build the PHP 8.4 image
+        run: docker build --load -q -t kinde-cal-php84 -f "$CAL/kit/Dockerfile.php84" "$CAL/kit"
+
+      - name: Run P0-P11 on the base and on the PR
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set +e
+          BASE_SHA=$(git -C "$CAL/sdk" merge-base "origin/$BASE_REF" "$HEAD_SHA")
+          for side in base head; do
+            sha=$([ $side = base ] && echo "$BASE_SHA" || echo "$HEAD_SHA")
+            out="$CAL/results/signin/$side"; mkdir -p "$out"
+            "$CAL/kit/install_check.sh" "$sha" > "$out/p0.log" 2>&1; echo $? > "$out/p0.exit"
+            git -C "$CAL/sdk" worktree add -q --detach "$CAL/work/wt-$side" "$sha"
+            CHECK_PAGE=1 "$CAL/kit/playground.sh" up "$CAL/work/wt-$side" > "$out/start.log" 2>&1   # may hold app logs: not for the public run log
+            ready=no
+            for _ in $(seq 100); do
+              curl -sf -o /dev/null http://127.0.0.1:8000 && { ready=yes; break; }
+              [ -z "$(docker ps -q -f name=kinde-cal-playground)" ] && break   # the container exited
+              sleep 3
+            done
+            "$CAL/kit/playground.sh" logs 200 > "$out/playground.log" 2>&1
+            if [ $ready = yes ]; then
+              node "$CAL/kit/signin_tests.js" "$side" > "$out/run.log" 2>&1
+            else
+              touch "$out/nostart"
+            fi
+            "$CAL/kit/playground.sh" down
+          done
+          exit 0
+
+      - name: Remove credentials and personal details from the results
+        id: scrub
+        run: python3 "$CAL/kit/scrub.py" "$CAL/secrets" "$CAL/results/signin" "$CAL/results/public"
+
+      - name: Report what the PR newly breaks
+        run: |
+          python3 - <<'PY'
+          import json, os
+          R = os.environ["CAL"] + "/results/public"
+          def load(side):
+              try: return json.load(open(f"{R}/{side}/result.json"))
+              except Exception: return {}
+          def fails(side):
+              f = set()
+              if os.path.exists(f"{R}/{side}/nostart"): f.add("START")   # the playground never started
+              else:
+                  f |= set(load(side).get("failed", ["RUN"]))      # RUN: the tests never finished
+              if open(f"{R}/{side}/p0.exit").read().strip() != "0": f.add("P0")
+              return f
+          base, head = fails("base"), fails("head")
+          # A check that couldn't run (no second user, no write access) is neither a pass nor the PR's fault.
+          off = {s: set(load(s).get("not_run", [])) for s in ("base", "head")}
+          order = lambda s: sorted(s, key=lambda c: (c[0] != "P", int(c[1:]) if c[1:].isdigit() else 0))
+          unsure = order((head & off["base"]) | (base & off["head"]))
+          new, fixed, both = order(head - base - off["base"]), order(base - head - off["head"]), order(head & base)
+          skipped = order(off["base"] | off["head"])
+          # A fault already in the SDK that a check allows. A PR that brings one back counts as breaking the check.
+          known = {s: {k: v["known"] for k, v in load(s).get("results", {}).items() if v.get("known")} for s in ("base", "head")}
+          passed = lambda s, c: load(s).get("results", {}).get(c, {}).get("pass")
+          back = [c for c in known["head"] if c not in known["base"] and passed("base", c)]
+          new = order(set(new) | set(back))
+          fixed = order(set(fixed) | {c for c in known["base"] if c not in known["head"] and passed("head", c)})
+          what = {"P0": {"what": "the package installs with Composer and autoloads"},
+                  "RUN": {"what": "the test run itself didn't finish"}}
+          if os.path.exists(f"{R}/head/nostart"):
+              tail = [l for l in open(f"{R}/head/playground.log", errors="replace").read().splitlines() if l.strip()][-3:]
+              what["START"] = {"what": "the playground app doesn't start, so P1-P11 couldn't run",
+                               "note": " / ".join(tail)[:300]}
+          for s in ("base", "head"): what.update({k: v for k, v in load(s).get("results", {}).items() if k not in what or not v.get("not_run")})
+          for c in back: what[c] = {**what[c], "note": known["head"][c]}
+          lines = ["## Sign-in check (advisory)", ""]
+          if new:
+              lines += [f"**This PR breaks {len(new)} check(s) that pass on its base:**", ""]
+              lines += [f"- {c}: {what.get(c, {}).get('what', '')}"
+                        + (f" ({what[c]['note']})" if what.get(c, {}).get('note') else "") for c in new]
+          else:
+              lines += ["No check that passes on the base fails on this PR."]
+          if both:  lines += ["", "Already failing on the base too: " + ", ".join(both)]
+          if fixed: lines += ["", "Fixed by this PR: " + ", ".join(fixed)]
+          still = order(set(known["head"]) & set(known["base"]))
+          if still: lines += ["", "Known SDK fault, there before this PR:", ""] + [f"- {c}: {known['head'][c]}" for c in still]
+          if unsure: lines += ["", "Failed on one side and couldn't run on the other, so check by hand: " + ", ".join(unsure)]
+          if skipped:
+              lines += ["", f"**Not run: {', '.join(skipped)}. These are not passes.**", ""]
+              for c in skipped:
+                  side = "head" if c in off["head"] else "base"
+                  lines.append(f"- {c} on {'the PR' if side == 'head' else 'its base'}: {load(side)['results'][c]['note']}")
+          lines += ["", "Logs are in the `signin-results` artifact. This repo is public, so screenshots aren't kept."]
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(lines) + "\n")
+          if skipped: print(f"::warning title=Sign-in check::Not run: {', '.join(skipped)}. See the job summary")
+          for c in new: print(f"::warning title=Sign-in check::This PR breaks {c}, which passes on its base")
+          PY
+
+      - name: Keep the scrubbed logs
+        if: always() && steps.scrub.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: signin-results
+          path: ${{ runner.temp }}/cal/results/public
+          retention-days: 14
