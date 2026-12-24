@@ -253,6 +253,22 @@ try {
 }
 ```
 
+### Time Limits
+
+Each request has 5 seconds to connect and 15 seconds in total, then throws an `ApiException`. A create or update that times out may still have gone through, so check before you retry it.
+
+To give one API longer, pass it your own client:
+
+```php
+use GuzzleHttp\Client;
+use Kinde\KindeSDK\Api\UsersApi;
+
+$management->users = new UsersApi(
+    new Client(['connect_timeout' => 5, 'timeout' => 60]),
+    $management->getConfig()
+);
+```
+
 ## Laravel Integration
 
 ### Service Provider Registration

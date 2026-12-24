@@ -33,7 +33,7 @@ use Kinde\KindeSDK\Api\DirectoriesApi;
 use Kinde\KindeSDK\Configuration;
 use Kinde\KindeSDK\Sdk\Enums\GrantType;
 use Kinde\KindeSDK\Sdk\Storage\Storage;
-use GuzzleHttp\Client;
+use Kinde\KindeSDK\Sdk\Utils\HttpClient;
 use GuzzleHttp\Exception\ClientException;
 use GuzzleHttp\Exception\ServerException;
 use GuzzleHttp\Exception\RequestException;
@@ -357,34 +357,35 @@ class KindeManagementClient
         // Ensure we have an access token before initializing API clients
         $this->ensureAccessToken();
         
-        $this->users = new UsersApi(null, $this->config);
-        $this->organizations = new OrganizationsApi(null, $this->config);
-        $this->applications = new ApplicationsApi(null, $this->config);
-        $this->roles = new RolesApi(null, $this->config);
-        $this->permissions = new PermissionsApi(null, $this->config);
-        $this->featureFlags = new FeatureFlagsApi(null, $this->config);
-        $this->environments = new EnvironmentsApi(null, $this->config);
-        $this->environmentVariables = new EnvironmentVariablesApi(null, $this->config);
-        $this->connections = new ConnectionsApi(null, $this->config);
-        $this->connectedApps = new ConnectedAppsApi(null, $this->config);
-        $this->business = new BusinessApi(null, $this->config);
-        $this->billingAgreements = new BillingAgreementsApi(null, $this->config);
-        $this->billingEntitlements = new BillingEntitlementsApi(null, $this->config);
-        $this->billingMeterUsage = new BillingMeterUsageApi(null, $this->config);
-        $this->billingOneTimePurchases = new BillingOneTimePurchasesApi(null, $this->config);
-        $this->webhooks = new WebhooksApi(null, $this->config);
-        $this->callbacks = new CallbacksApi(null, $this->config);
-        $this->apis = new APIsApi(null, $this->config);
-        $this->industries = new IndustriesApi(null, $this->config);
-        $this->timezones = new TimezonesApi(null, $this->config);
-        $this->subscribers = new SubscribersApi(null, $this->config);
-        $this->search = new SearchApi(null, $this->config);
-        $this->propertyCategories = new PropertyCategoriesApi(null, $this->config);
-        $this->properties = new PropertiesApi(null, $this->config);
-        $this->identities = new IdentitiesApi(null, $this->config);
-        $this->mfa = new MFAApi(null, $this->config);
-        $this->apiKeys = new APIKeysApi(null, $this->config);
-        $this->directories = new DirectoriesApi(null, $this->config);
+        $http = HttpClient::create();
+        $this->users = new UsersApi($http, $this->config);
+        $this->organizations = new OrganizationsApi($http, $this->config);
+        $this->applications = new ApplicationsApi($http, $this->config);
+        $this->roles = new RolesApi($http, $this->config);
+        $this->permissions = new PermissionsApi($http, $this->config);
+        $this->featureFlags = new FeatureFlagsApi($http, $this->config);
+        $this->environments = new EnvironmentsApi($http, $this->config);
+        $this->environmentVariables = new EnvironmentVariablesApi($http, $this->config);
+        $this->connections = new ConnectionsApi($http, $this->config);
+        $this->connectedApps = new ConnectedAppsApi($http, $this->config);
+        $this->business = new BusinessApi($http, $this->config);
+        $this->billingAgreements = new BillingAgreementsApi($http, $this->config);
+        $this->billingEntitlements = new BillingEntitlementsApi($http, $this->config);
+        $this->billingMeterUsage = new BillingMeterUsageApi($http, $this->config);
+        $this->billingOneTimePurchases = new BillingOneTimePurchasesApi($http, $this->config);
+        $this->webhooks = new WebhooksApi($http, $this->config);
+        $this->callbacks = new CallbacksApi($http, $this->config);
+        $this->apis = new APIsApi($http, $this->config);
+        $this->industries = new IndustriesApi($http, $this->config);
+        $this->timezones = new TimezonesApi($http, $this->config);
+        $this->subscribers = new SubscribersApi($http, $this->config);
+        $this->search = new SearchApi($http, $this->config);
+        $this->propertyCategories = new PropertyCategoriesApi($http, $this->config);
+        $this->properties = new PropertiesApi($http, $this->config);
+        $this->identities = new IdentitiesApi($http, $this->config);
+        $this->mfa = new MFAApi($http, $this->config);
+        $this->apiKeys = new APIKeysApi($http, $this->config);
+        $this->directories = new DirectoriesApi($http, $this->config);
     }
 
     /**
@@ -418,7 +419,7 @@ class KindeManagementClient
             return $this->accessToken;
         }
 
-        $client = new Client();
+        $client = HttpClient::create();
         
         try {
             // Basic client credentials flow without audience parameter

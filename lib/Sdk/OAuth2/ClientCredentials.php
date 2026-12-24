@@ -2,10 +2,10 @@
 
 namespace Kinde\KindeSDK\Sdk\OAuth2;
 
-use GuzzleHttp\Client;
 use Kinde\KindeSDK\Sdk\Enums\GrantType;
 use Kinde\KindeSDK\KindeClientSDK;
 use Kinde\KindeSDK\Sdk\Storage\Storage;
+use Kinde\KindeSDK\Sdk\Utils\HttpClient;
 use Kinde\KindeSDK\Sdk\Utils\Utils;
 
 class ClientCredentials
@@ -33,7 +33,7 @@ class ClientCredentials
     public function authenticate(KindeClientSDK $clientSDK, array $additionalParameters = [])
     {
         try {
-            $client = new Client();
+            $client = HttpClient::create();
             $formData = [
                 'client_id' => $clientSDK->clientId,
                 'client_secret' => $clientSDK->clientSecret,

@@ -5,7 +5,6 @@ namespace Kinde\KindeSDK;
 use Exception;
 use InvalidArgumentException;
 use LogicException;
-use GuzzleHttp\Client;
 use Kinde\KindeSDK\Sdk\OAuth2\PKCE;
 use Kinde\KindeSDK\Sdk\Enums\GrantType;
 use Kinde\KindeSDK\Sdk\Enums\StorageEnums;
@@ -17,6 +16,7 @@ use Kinde\KindeSDK\Sdk\Exceptions\LoginRequiredException;
 use Kinde\KindeSDK\Sdk\Exceptions\UnmetAuthenticationRequirementsException;
 use Kinde\KindeSDK\Sdk\OAuth2\AuthorizationCode;
 use Kinde\KindeSDK\Sdk\OAuth2\ClientCredentials;
+use Kinde\KindeSDK\Sdk\Utils\HttpClient;
 use Kinde\KindeSDK\Sdk\Utils\StepUp;
 use Kinde\KindeSDK\Sdk\Utils\Utils;
 use Kinde\KindeSDK\Sdk\Storage\Storage;
@@ -431,7 +431,7 @@ class KindeClientSDK
     protected function fetchOpenIdConfiguration(): array
     {
         try {
-            $response = (new Client())->request('GET', $this->domain . '/.well-known/openid-configuration', [
+            $response = HttpClient::create()->request('GET', $this->domain . '/.well-known/openid-configuration', [
                 'headers' => ['Kinde-SDK' => 'PHP/1.2'],
                 'timeout' => 5,
             ]);
@@ -877,7 +877,7 @@ class KindeClientSDK
      */
     protected function requestToken(array $formParams): string
     {
-        $client = new Client();
+        $client = HttpClient::create();
 
         $response =
             $client->request('POST', $this->tokenEndpoint, [
@@ -956,7 +956,7 @@ class KindeClientSDK
     private function getUserProfileFromApi()
     {
         $config = $this->getApiConfig();
-        $oauthApi = new OAuthApi(null, $config);
+        $oauthApi = new OAuthApi(HttpClient::create(), $config);
         
         try {
             return $oauthApi->getUserProfileV2();
@@ -974,7 +974,7 @@ class KindeClientSDK
     protected function getPermissionsFromApi()
     {
         $config = $this->getApiConfig();
-        $permissionsApi = new PermissionsApi(null, $config);
+        $permissionsApi = new PermissionsApi(HttpClient::create(), $config);
         
         try {
             $permissions = $permissionsApi->getUserPermissions();
@@ -997,7 +997,7 @@ class KindeClientSDK
     protected function getFeatureFlagsFromApi()
     {
         $config = $this->getApiConfig();
-        $featureFlagsApi = new FeatureFlagsApi(null, $config);
+        $featureFlagsApi = new FeatureFlagsApi(HttpClient::create(), $config);
         
         try {
             $featureFlags = $featureFlagsApi->getFeatureFlags();
@@ -1179,7 +1179,7 @@ class KindeClientSDK
     private function getRolesFromApi(): array
     {
         $config = $this->getApiConfig();
-        $rolesApi = new \Kinde\KindeSDK\Api\Frontend\RolesApi(null, $config);
+        $rolesApi = new \Kinde\KindeSDK\Api\Frontend\RolesApi(HttpClient::create(), $config);
         
         try {
             $response = $rolesApi->getUserRoles();
@@ -1633,7 +1633,7 @@ class KindeClientSDK
         $config->setHost($this->domain);
         $config->setAccessToken($token);
         
-        $billingApi = new BillingApi(null, $config);
+        $billingApi = new BillingApi(HttpClient::create(), $config);
         
         try {
             return $billingApi->getEntitlements($pageSize, $startingAfter);
@@ -1669,7 +1669,7 @@ class KindeClientSDK
             'return_url' => $returnUrl
         ];
 
-        $client = new Client();
+        $client = HttpClient::create();
         try {
             $response = $client->request('GET', $this->domain . '/account_api/v1/portal_link', [
                 'query' => $params,
