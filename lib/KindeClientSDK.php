@@ -5,6 +5,7 @@ namespace Kinde\KindeSDK;
 use Exception;
 use InvalidArgumentException;
 use LogicException;
+use GuzzleHttp\Client;
 use Kinde\KindeSDK\Sdk\OAuth2\PKCE;
 use Kinde\KindeSDK\Sdk\Enums\GrantType;
 use Kinde\KindeSDK\Sdk\Enums\StorageEnums;
@@ -877,7 +878,7 @@ class KindeClientSDK
      */
     protected function requestToken(array $formParams): string
     {
-        $client = HttpClient::create();
+        $client = $this->createHttpClient();
 
         $response =
             $client->request('POST', $this->tokenEndpoint, [
@@ -888,6 +889,14 @@ class KindeClientSDK
             ]);
 
         return $response->getBody()->getContents();
+    }
+
+    /**
+     * Creates the HTTP client for token requests. A method of its own so tests can stub the network.
+     */
+    protected function createHttpClient(): Client
+    {
+        return HttpClient::create();
     }
 
     /**
