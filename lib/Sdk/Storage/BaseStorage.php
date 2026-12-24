@@ -62,6 +62,7 @@ class BaseStorage
         self::removeItem(StorageEnums::TOKEN);
         self::removeItem(StorageEnums::STATE);
         self::removeItem(StorageEnums::CODE_VERIFIER);
+        self::removeItem(StorageEnums::USER_PROFILE);
         self::removeItem(StorageEnums::JWKS_CACHE);
     }
 

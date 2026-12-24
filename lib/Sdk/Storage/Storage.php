@@ -129,26 +129,15 @@ class Storage extends BaseStorage
 
     static function getUserProfile()
     {
-        // Parsing the ID token on every call is slow, so keep the profile for the session
-        $cached = json_decode(self::getItem(StorageEnums::USER_PROFILE), true);
-        if (!empty($cached['id'])) {
-            return $cached;
-        }
-
         $token = self::getToken();
         $payload = Utils::parseJWT($token['id_token'] ?? '');
-        $profile = [
+        return [
             'id' => $payload['sub'] ?? '',
             'given_name' => $payload['given_name'] ?? '',
             'family_name' => $payload['family_name'] ?? '',
             'email' => $payload['email'] ?? '',
             'picture' => $payload['picture'] ?? '',
         ];
-        if ($profile['id'] !== '') {
-            self::setItem(StorageEnums::USER_PROFILE, json_encode($profile));
-        }
-
-        return $profile;
     }
 
     static function getDecodedIdToken()
