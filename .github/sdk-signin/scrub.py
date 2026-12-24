@@ -13,6 +13,7 @@ PATTERNS = [
     (re.compile(r"eyJ[\w-]{8,}(?:\.[\w-]*){0,2}"), "<token>"),
     (re.compile(r"\b(code|state|nonce|code_challenge|\w*token)=[^&\s\"'<>…]{6,}"), r"\1=<removed>"),
     (re.compile(r"\b(?:kp|org)_[0-9a-f]{8,}\b"), "<kinde id>"),
+    (re.compile(r"\bpsid:[\w-]{8,}"), "psid:<removed>"),   # Kinde's page session, in its sign-up and sign-in URLs
     (re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]*\w"), "<email>"),
 ]
 
