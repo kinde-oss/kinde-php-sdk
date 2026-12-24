@@ -255,7 +255,12 @@ try {
 
 ### Time Limits
 
-Each request has 5 seconds to connect and 15 seconds in total, then throws an `ApiException`. A create or update that times out may still have gone through, so check before you retry it.
+Each request has 5 seconds to connect and 15 seconds in total. What it throws after that depends on the call:
+
+- **API calls**, such as `$management->users->getUsers()`, throw an `ApiException`.
+- **Getting an access token** throws a plain `Exception`. This happens in `getAccessToken()`, and in `new KindeManagementClient()` when you don't pass a token.
+
+A create or update that times out may still have gone through, so check before you retry it.
 
 To give one API longer, pass it your own client:
 
@@ -396,7 +401,12 @@ foreach ($users as $userData) {
         $user = $management->users->createUser($userData);
         echo "Created user: {$user->getId()}\n";
     } catch (ApiException $e) {
-        echo "Failed to create user: {$e->getMessage()}\n";
+        if ($e->getCode() >= 400 && $e->getCode() < 500) {
+            echo "Failed to create user: {$e->getMessage()}\n";
+        } else {
+            // For example, a timeout. The user may exist, so check in Kinde before you retry.
+            echo "Not sure if {$userData['email']} was created: {$e->getMessage()}\n";
+        }
     }
 }
 ```
