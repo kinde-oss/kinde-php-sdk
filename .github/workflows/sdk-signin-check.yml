@@ -1,0 +1,112 @@
+# Advisory sign-in check: runs the fixed P0-P11 tests on the PR and on the commit it branched from,
+# and reports only the checks the PR newly breaks. No model, no API cost.
+# Advisory: a broken check never fails the job, and it is not a required check. Results go in the job summary.
+# This repo is public, so its logs and artifacts are too: everything published goes through scrub.py first.
+name: sign-in check (advisory)
+
+on:
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-signin-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  signin:
+    # Fork PRs get no secrets, so they can't sign in to the test business. Never switch this to
+    # pull_request_target: that would run a fork's code with the test business's credentials.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Choose the work folder
+        run: echo "CAL=$RUNNER_TEMP/cal" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: sdk-checkout
+
+      - name: Lay out the kit as the scripts expect it (kit/, sdk/, secrets/, work/)
+        env:
+          KINDE_DOMAIN: ${{ secrets.SIGNIN_KINDE_DOMAIN }}
+          KINDE_CLIENT_ID: ${{ secrets.SIGNIN_KINDE_CLIENT_ID }}
+          KINDE_CLIENT_SECRET: ${{ secrets.SIGNIN_KINDE_CLIENT_SECRET }}
+          CAL_TEST_EMAIL: ${{ secrets.SIGNIN_TEST_EMAIL }}
+          CAL_TEST_PASSWORD: ${{ secrets.SIGNIN_TEST_PASSWORD }}
+          CAL_TEST2_EMAIL: ${{ secrets.SIGNIN_TEST2_EMAIL }}
+          CAL_TEST2_PASSWORD: ${{ secrets.SIGNIN_TEST2_PASSWORD }}
+          CAL_M2M_CLIENT_ID: ${{ secrets.SIGNIN_M2M_CLIENT_ID }}
+          CAL_M2M_CLIENT_SECRET: ${{ secrets.SIGNIN_M2M_CLIENT_SECRET }}
+        run: |
+          for v in KINDE_DOMAIN KINDE_CLIENT_ID KINDE_CLIENT_SECRET CAL_TEST_EMAIL CAL_TEST_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error title=Sign-in check::The test business's repository secrets aren't set up ($v is empty)"; exit 1; }
+          done
+          mkdir -p "$CAL/secrets" "$CAL/work" "$CAL/results"
+          cp -r sdk-checkout/.github/sdk-signin "$CAL/kit"
+          mv sdk-checkout "$CAL/sdk"
+          ( umask 077
+            for v in KINDE_DOMAIN KINDE_CLIENT_ID KINDE_CLIENT_SECRET CAL_TEST_EMAIL CAL_TEST_PASSWORD CAL_TEST2_EMAIL CAL_TEST2_PASSWORD CAL_M2M_CLIENT_ID CAL_M2M_CLIENT_SECRET; do
+              if [ -n "${!v}" ]; then echo "$v=${!v}"; fi   # an empty optional secret must not fail the step
+            done > "$CAL/secrets/kinde.env" )
+          chmod +x "$CAL"/kit/*.sh
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Install Playwright and Chromium
+        run: |
+          cd "$HOME" && npm install --no-save --silent playwright@1.65.2 && npx playwright install --with-deps chromium
+
+      - name: Build the PHP 8.4 image
+        run: docker build --load -q -t kinde-cal-php84 -f "$CAL/kit/Dockerfile.php84" "$CAL/kit"
+
+      - name: Run P0-P11 on the base and on the PR
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set +e
+          BASE_SHA=$(git -C "$CAL/sdk" merge-base "origin/$BASE_REF" "$HEAD_SHA")
+          for side in base head; do
+            sha=$([ $side = base ] && echo "$BASE_SHA" || echo "$HEAD_SHA")
+            out="$CAL/results/signin/$side"; mkdir -p "$out"
+            "$CAL/kit/install_check.sh" "$sha" > "$out/p0.log" 2>&1; echo $? > "$out/p0.exit"
+            git -C "$CAL/sdk" worktree add -q --detach "$CAL/work/wt-$side" "$sha"
+            # A failed run gets one more go on a restarted app: a stall between the app and Kinde isn't the PR's fault.
+            for try in "$side" "$side-retry"; do
+              out="$CAL/results/signin/$try"; mkdir -p "$out"
+              if CHECK_PAGE=1 "$CAL/kit/playground.sh" up "$CAL/work/wt-$side" > "$out/start.log" 2>&1; then   # may hold app logs: not for the public run log
+                "$CAL/kit/playground.sh" watch > "$out/waiting.log" 2>&1 &   # what the app waits on, for when a check times out
+                # Normally about 90 seconds. Without a limit, a stall could use up the job's time and leave no report.
+                timeout -k 15 6m node "$CAL/kit/signin_tests.js" "$try" > "$out/run.log" 2>&1; failed=$?
+              else
+                touch "$out/nostart"; failed=1
+              fi
+              "$CAL/kit/playground.sh" logs 400 > "$out/playground.log" 2>&1   # after the tests, so it shows which request stalled
+              "$CAL/kit/playground.sh" down; wait   # stopping the app ends the watch
+              [ $failed = 0 ] && break
+            done
+          done
+          exit 0
+
+      - name: Remove credentials and personal details from the results
+        id: scrub
+        run: python3 "$CAL/kit/scrub.py" "$CAL/secrets" "$CAL/results/signin" "$CAL/results/public"
+
+      - name: Report what the PR newly breaks
+        run: python3 "$CAL/kit/report.py" "$CAL/results/public"
+
+      - name: Keep the scrubbed logs
+        if: always() && steps.scrub.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: signin-results
+          path: ${{ runner.temp }}/cal/results/public
+          retention-days: 14
