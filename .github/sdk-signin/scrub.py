@@ -8,7 +8,7 @@ import json, re, shutil, sys
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-FILES = ("result.json", "run.log", "p0.log", "p0.exit", "playground.log", "start.log", "nostart")
+FILES = ("result.json", "run.log", "p0.log", "p0.exit", "playground.log", "start.log", "waiting.log", "nostart")
 PATTERNS = [
     (re.compile(r"eyJ[\w-]{8,}(?:\.[\w-]*){0,2}"), "<token>"),
     (re.compile(r"\b(code|state|nonce|code_challenge|\w*token)=[^&\s\"'<>…]{6,}"), r"\1=<removed>"),

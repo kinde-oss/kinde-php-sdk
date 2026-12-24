@@ -94,6 +94,7 @@ jobs:
               else
                 touch "$out/nostart"; failed=1
               fi
+              [ $failed = 0 ] || "$CAL/kit/playground.sh" waiting > "$out/waiting.log" 2>&1   # while it may still be stuck
               "$CAL/kit/playground.sh" logs 400 > "$out/playground.log" 2>&1   # after the tests, so it shows which request stalled
               "$CAL/kit/playground.sh" down
               [ $failed = 0 ] && break
