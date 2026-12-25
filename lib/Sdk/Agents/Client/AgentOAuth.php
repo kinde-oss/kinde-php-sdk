@@ -360,7 +360,8 @@ final class AgentOAuth
             self::assertNoOpenId($scopes);
             $form['scope'] = implode(' ', $scopes);
         }
-        return $this->tokenRequest($tokenEndpoint, $form, $tokens->clientId, $tokens->clientSecret, $tokens->refreshToken);
+        $fallbackScope = $scopes !== [] ? implode(' ', $scopes) : $tokens->scope;
+        return $this->tokenRequest($tokenEndpoint, $form, $tokens->clientId, $tokens->clientSecret, $tokens->refreshToken, $fallbackScope);
     }
 
     /**
@@ -488,7 +489,7 @@ final class AgentOAuth
     /**
      * @param array<string, string> $form
      */
-    private function tokenRequest(string $tokenEndpoint, array $form, string $clientId, ?string $clientSecret, ?string $previousRefreshToken): TokenSet
+    private function tokenRequest(string $tokenEndpoint, array $form, string $clientId, ?string $clientSecret, ?string $previousRefreshToken, ?string $fallbackScope = null): TokenSet
     {
         $form['client_id'] = $clientId;
         if ($clientSecret !== null) {
@@ -515,7 +516,7 @@ final class AgentOAuth
             isset($body['refresh_token']) && is_string($body['refresh_token']) ? $body['refresh_token'] : $previousRefreshToken,
             $requestedAt + $expiresIn,
             'Bearer',
-            isset($body['scope']) ? (string) $body['scope'] : null,
+            isset($body['scope']) ? (string) $body['scope'] : $fallbackScope,
             $clientId,
             $clientSecret
         );

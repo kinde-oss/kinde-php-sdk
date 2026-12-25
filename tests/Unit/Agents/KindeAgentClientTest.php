@@ -209,6 +209,35 @@ class KindeAgentClientTest extends TestCase
         $this->assertSame('dcr-2', $client->createAuthorizationRequest()->clientId);
     }
 
+    public function testOnlyTokenEndpointInvalidClientForgetsRegistrationDuringCallback(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(['client_id_metadata_document_supported' => false]),
+            self::json(['client_id' => 'dcr-1', 'client_secret' => 's', 'client_secret_expires_at' => 0], 201),
+            self::json(['error' => 'invalid_client'], 401),
+            self::json(['client_id' => 'dcr-2', 'client_secret' => 's', 'client_secret_expires_at' => 0], 201),
+        ]);
+        $request = $client->createAuthorizationRequest();
+        try {
+            $client->handleCallback(['state' => $request->state, 'error' => 'invalid_client']);
+            $this->fail('error callback accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('invalid_client', $e->getErrorCode());
+        }
+
+        $request = $client->createAuthorizationRequest();
+        $this->assertSame('dcr-1', $request->clientId);
+        $this->assertCount(2, $this->history);
+        try {
+            $client->handleCallback(['state' => $request->state, 'code' => 'code']);
+            $this->fail('token endpoint rejection accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('invalid_client', $e->getErrorCode());
+        }
+        $this->assertSame('dcr-2', $client->createAuthorizationRequest()->clientId);
+        $this->assertCount(4, $this->history);
+    }
+
     public function testOpenIdIsRefused(): void
     {
         try {
@@ -253,7 +282,7 @@ class KindeAgentClientTest extends TestCase
     {
         $client = $this->client([
             self::serverMetadata(),
-            self::tokens(),
+            self::tokens(['scope' => 'read write']),
             self::json(['access_token' => 'at-2', 'expires_in' => 3600]),
             self::tokens(['access_token' => 'at-3', 'refresh_token' => 'rt-3']),
         ], ['cimd_client_id' => self::CIMD]);
@@ -262,9 +291,28 @@ class KindeAgentClientTest extends TestCase
         $this->assertSame('at-2', $client->getAccessToken(true));
         $this->assertSame('rt-1', $this->sentForm(2)['refresh_token']);
         $this->assertSame('rt-1', $client->getTokens()->refreshToken);
+        $this->assertSame('read write', $client->getTokens()->scope);
 
         $this->assertSame('at-3', $client->getAccessToken(true));
         $this->assertSame('rt-3', $client->getTokens()->refreshToken);
+    }
+
+    public function testRefreshScopeDefaultsToRequestedOrPreviouslyGrantedScope(): void
+    {
+        $oauth = new \Kinde\KindeSDK\Sdk\Agents\Client\AgentOAuth($this->http([
+            self::json(['access_token' => 'at-2']),
+            self::json(['access_token' => 'at-3']),
+            self::json(['access_token' => 'at-4', 'scope' => 'write']),
+        ]), true);
+        $tokens = new \Kinde\KindeSDK\Sdk\Agents\Client\TokenSet('at-1', 'rt-1', time() + 3600, 'Bearer', 'read write', 'client', null);
+
+        $tokens = $oauth->refresh('https://acme.kinde.com/token', $tokens);
+        $this->assertSame('read write', $tokens->scope);
+        $tokens = $oauth->refresh('https://acme.kinde.com/token', $tokens, null, ['read']);
+        $this->assertSame('read', $this->sentForm(1)['scope']);
+        $this->assertSame('read', $tokens->scope);
+        $tokens = $oauth->refresh('https://acme.kinde.com/token', $tokens, null, ['read']);
+        $this->assertSame('write', $tokens->scope);
     }
 
     public function testDisconnectRevokesTheRefreshTokenAndClearsTokens(): void
@@ -453,6 +501,29 @@ class KindeAgentClientTest extends TestCase
         $this->assertSame(200, $literalStatus);
         $this->assertSame(200, $dnsStatus);
         $this->assertCount(2, $this->history);
+    }
+
+    public function testSharedIpv4RangeIsBlockedForLiteralAndResolvedAddresses(): void
+    {
+        foreach (['100.64.0.0', '100.127.255.255', '::ffff:100.64.0.1', '::ffff:647f:ffff'] as $address) {
+            $transport = new AgentHttp(
+                $this->http([]),
+                10.0,
+                static function (string $host) use ($address): array { return [$address]; }
+            );
+            $literal = strpos($address, ':') === false ? $address : '[' . $address . ']';
+            foreach (['https://' . $literal . '/document', 'https://metadata.example.test/document'] as $url) {
+                try {
+                    $transport->getJson($url, 'metadata');
+                    $this->fail('shared address accepted');
+                } catch (AgentAuthException $e) {
+                    $this->assertSame('private_network_blocked', $e->getErrorCode());
+                }
+            }
+        }
+        $this->assertSame([], $this->history);
+        $this->assertFalse(AgentHttp::isPrivateHost('100.63.255.255'));
+        $this->assertFalse(AgentHttp::isPrivateHost('100.128.0.0'));
     }
 
     public function testMalformedRedirectIsAHandledDiscoveryFailure(): void

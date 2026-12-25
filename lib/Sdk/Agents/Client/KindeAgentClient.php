@@ -83,8 +83,9 @@ final class KindeAgentClient
             // Single use: a replayed callback must not reach the token endpoint again.
             $this->store->remove($this->key('pending'));
 
+            $code = AgentOAuth::parseCallback($request, $params);
             try {
-                $tokens = $this->oauth->exchangeCode($request, AgentOAuth::parseCallback($request, $params));
+                $tokens = $this->oauth->exchangeCode($request, $code);
             } catch (AgentAuthException $e) {
                 $this->forgetRejectedRegistration($e, $request->clientId);
                 throw $e;

@@ -116,10 +116,14 @@ final class AgentHttp
             return false;
         }
         if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\0", 10) . "\xff\xff") {
-            $address = inet_ntop(substr($packed, 12));
+            $packed = substr($packed, 12);
+            $address = inet_ntop($packed);
             if ($address === false) {
                 return false;
             }
+        }
+        if (strlen($packed) === 4 && ord($packed[0]) === 100 && (ord($packed[1]) & 0xc0) === 0x40) {
+            return false;
         }
         return filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
     }
