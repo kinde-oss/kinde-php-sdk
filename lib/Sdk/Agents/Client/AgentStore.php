@@ -8,6 +8,7 @@ namespace Kinde\KindeSDK\Sdk\Agents\Client;
  */
 interface AgentStore
 {
+    /** Returns null only for absent records; read failures must throw. */
     public function get(string $key): ?string;
 
     public function set(string $key, string $value): void;

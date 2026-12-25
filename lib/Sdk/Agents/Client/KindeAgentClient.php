@@ -181,10 +181,10 @@ final class KindeAgentClient
             $tokens = $this->unsavedRefresh !== null && $source === $this->refreshSource
                 ? $this->unsavedRefresh
                 : $this->readTokens();
+            $this->store->remove($this->key('pending'));
             $this->store->remove($this->key('tokens'));
             $this->unsavedRefresh = null;
             $this->refreshSource = null;
-            $this->store->remove($this->key('pending'));
             if ($forget) {
                 $this->store->withLock($this->registrationKey(), function (): void {
                     $this->store->remove($this->registrationKey());

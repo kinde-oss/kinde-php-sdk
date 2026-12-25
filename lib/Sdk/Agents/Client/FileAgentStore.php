@@ -18,11 +18,25 @@ final class FileAgentStore implements AgentStore
     public function get(string $key): ?string
     {
         $path = $this->path($key);
-        if (!is_file($path)) {
+        if (!file_exists($path) && !is_link($path)) {
+            $directory = $this->directory;
+            while (!file_exists($directory) && !is_link($directory)) {
+                $parent = dirname($directory);
+                if ($parent === $directory) {
+                    throw new \RuntimeException("Could not inspect {$path}.");
+                }
+                $directory = $parent;
+            }
+            if (!is_dir($directory) || !is_executable($directory)) {
+                throw new \RuntimeException("Could not inspect {$path}.");
+            }
             return null;
         }
-        $value = file_get_contents($path);
-        return $value === false ? null : $value;
+        $value = is_file($path) ? @file_get_contents($path) : false;
+        if ($value === false) {
+            throw new \RuntimeException("Could not read {$path}.");
+        }
+        return $value;
     }
 
     public function set(string $key, string $value): void

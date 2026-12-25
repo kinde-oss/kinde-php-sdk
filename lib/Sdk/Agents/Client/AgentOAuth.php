@@ -516,7 +516,7 @@ final class AgentOAuth
             isset($body['refresh_token']) && is_string($body['refresh_token']) ? $body['refresh_token'] : $previousRefreshToken,
             $requestedAt + $expiresIn,
             'Bearer',
-            isset($body['scope']) ? (string) $body['scope'] : $fallbackScope,
+            isset($body['scope']) && is_string($body['scope']) ? $body['scope'] : $fallbackScope,
             $clientId,
             $clientSecret
         );

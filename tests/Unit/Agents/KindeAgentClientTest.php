@@ -8,6 +8,7 @@ use Kinde\KindeSDK\Sdk\Agents\Client\AgentHttp;
 use Kinde\KindeSDK\Sdk\Agents\Client\AgentOAuth;
 use Kinde\KindeSDK\Sdk\Agents\Client\AgentStore;
 use Kinde\KindeSDK\Sdk\Agents\Client\ClientMetadataDocument;
+use Kinde\KindeSDK\Sdk\Agents\Client\FileAgentStore;
 use Kinde\KindeSDK\Sdk\Agents\Client\KindeAgentClient;
 use Kinde\KindeSDK\Sdk\Agents\Client\KindeAgentClientOptions;
 use PHPUnit\Framework\TestCase;
@@ -27,9 +28,14 @@ class KindeAgentClientTest extends TestCase
             public array $data = [];
             public bool $failTokenWrites = false;
             public bool $failAfterTokenWrite = false;
+            public bool $failTokenReads = false;
+            public bool $failAfterTokenRemove = false;
 
             public function get(string $key): ?string
             {
+                if ($this->failTokenReads && strpos($key, 'kinde-agent:tokens:') === 0) {
+                    throw new \RuntimeException('Token read unavailable');
+                }
                 return $this->data[$key] ?? null;
             }
 
@@ -47,6 +53,9 @@ class KindeAgentClientTest extends TestCase
             public function remove(string $key): void
             {
                 unset($this->data[$key]);
+                if ($this->failAfterTokenRemove && strpos($key, 'kinde-agent:tokens:') === 0) {
+                    throw new \RuntimeException('Token removal interrupted');
+                }
             }
 
             public function withLock(string $key, callable $callback)
@@ -323,6 +332,84 @@ class KindeAgentClientTest extends TestCase
         $this->assertSame('write', $tokens->scope);
     }
 
+    public function testRefreshIgnoresNonStringResponseScopes(): void
+    {
+        foreach ([['read'], 123, false, null] as $scope) {
+            $oauth = new AgentOAuth($this->http([self::json(['access_token' => 'at-2', 'scope' => $scope])]), true);
+            $tokens = new \Kinde\KindeSDK\Sdk\Agents\Client\TokenSet('at-1', 'rt-1', time() + 3600, 'Bearer', 'read write', 'client', null);
+
+            $this->assertSame('read', $oauth->refresh('https://acme.kinde.com/token', $tokens, null, ['read'])->scope);
+            $this->assertSame('read write', $tokens->scope);
+        }
+    }
+
+    public function testFileStoreDistinguishesMissingAndUnreadableRecords(): void
+    {
+        $directory = sys_get_temp_dir() . '/kinde-agent-store-' . bin2hex(random_bytes(8));
+        mkdir($directory);
+        $path = $directory . '/' . hash('sha256', 'record') . '.json';
+        $store = new FileAgentStore($directory);
+
+        try {
+            $this->assertNull($store->get('record'));
+            symlink($directory . '/missing', $path);
+            try {
+                $store->get('record');
+                $this->fail('Unreadable record was treated as absent');
+            } catch (\RuntimeException $e) {
+                $this->assertStringContainsString('Could not read', $e->getMessage());
+            }
+        } finally {
+            if (is_link($path)) {
+                unlink($path);
+            }
+            rmdir($directory);
+        }
+    }
+
+    public function testFileStoreThrowsWhenAnExistingFileCannotBeRead(): void
+    {
+        $directory = sys_get_temp_dir() . '/kinde-agent-store-' . bin2hex(random_bytes(8));
+        mkdir($directory);
+        $path = $directory . '/' . hash('sha256', 'record') . '.json';
+        file_put_contents($path, 'stored');
+        chmod($path, 0000);
+        clearstatcache(true, $path);
+
+        try {
+            if (is_readable($path)) {
+                $this->markTestSkipped('The current user can read files without permissions.');
+            }
+            $this->expectException(\RuntimeException::class);
+            (new FileAgentStore($directory))->get('record');
+        } finally {
+            chmod($path, 0600);
+            unlink($path);
+            rmdir($directory);
+        }
+    }
+
+    public function testFileStoreDoesNotTreatAnInaccessibleDirectoryAsAnAbsentRecord(): void
+    {
+        $directory = sys_get_temp_dir() . '/kinde-agent-store-' . bin2hex(random_bytes(8));
+        mkdir($directory);
+        $store = new FileAgentStore($directory . '/nested');
+        $this->assertNull($store->get('record'));
+        chmod($directory, 0000);
+        clearstatcache();
+
+        try {
+            if (is_executable($directory)) {
+                $this->markTestSkipped('The current user can search directories without permissions.');
+            }
+            $this->expectException(\RuntimeException::class);
+            $store->get('record');
+        } finally {
+            chmod($directory, 0700);
+            rmdir($directory);
+        }
+    }
+
     public function testRefreshRetriesFailedTokenPersistenceWithoutAnotherRefresh(): void
     {
         $client = $this->client([
@@ -349,6 +436,35 @@ class KindeAgentClientTest extends TestCase
         $this->assertSame('at-2', $client->getAccessToken(true));
         $this->assertSame('rt-2', $client->getTokens()->refreshToken);
         $this->assertSame('at-2', $client->getAccessToken());
+        $this->assertCount(3, $this->history);
+    }
+
+    public function testRefreshRecoverySurvivesTokenReadFailure(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(),
+            self::tokens(),
+            self::tokens(['access_token' => 'at-2', 'refresh_token' => 'rt-2']),
+        ], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+        $this->store->failTokenWrites = true;
+        try {
+            $client->getAccessToken(true);
+            $this->fail('failed token save was not reported');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Token storage unavailable', $e->getMessage());
+        }
+
+        $this->store->failTokenWrites = false;
+        $this->store->failTokenReads = true;
+        try {
+            $client->getTokens();
+            $this->fail('failed token read was not reported');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Token read unavailable', $e->getMessage());
+        }
+        $this->store->failTokenReads = false;
+        $this->assertSame('rt-2', $client->getTokens()->refreshToken);
         $this->assertCount(3, $this->history);
     }
 
@@ -528,6 +644,29 @@ class KindeAgentClientTest extends TestCase
         }
         $this->assertNull($client->getTokens());
         $this->assertCount(1, $this->history);
+    }
+
+    public function testInterruptedDisconnectCannotLeaveAnOutstandingCallback(): void
+    {
+        $client = $this->client([self::serverMetadata(), self::tokens()], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+        $request = $client->createAuthorizationRequest();
+        $this->store->failAfterTokenRemove = true;
+
+        try {
+            $client->disconnect();
+            $this->fail('interrupted logout was not reported');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Token removal interrupted', $e->getMessage());
+        }
+        try {
+            $client->handleCallback(['state' => $request->state, 'code' => 'code-1']);
+            $this->fail('callback survived interrupted disconnect');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('invalid_state', $e->getErrorCode());
+        }
+        $this->assertNull($client->getTokens());
+        $this->assertCount(2, $this->history);
     }
 
     public function testRejectedOldRegistrationDoesNotDeleteNewRegistration(): void
