@@ -18,6 +18,9 @@ final class AgentOAuth
     private bool $allowPrivateNetworks;
 
     /**
+     * An injected HTTP client must use a cURL handler and honor cURL, proxy, and sink options.
+     * With private-network protection enabled, requests connect directly without a proxy.
+     *
      * @param bool $allowPrivateNetworks Allow resource and authorization server metadata on private
      *                                   or local hosts. Off by default: a malicious resource could
      *                                   otherwise point the agent at internal services.

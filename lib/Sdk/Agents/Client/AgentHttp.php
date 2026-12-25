@@ -48,7 +48,11 @@ final class AgentHttp
             if ($location === '') {
                 throw new AgentAuthException('discovery_failed', "{$label} redirected without a Location header.", $status);
             }
-            $url = (string) \GuzzleHttp\Psr7\UriResolver::resolve(new \GuzzleHttp\Psr7\Uri($url), new \GuzzleHttp\Psr7\Uri($location));
+            try {
+                $url = (string) \GuzzleHttp\Psr7\UriResolver::resolve(new \GuzzleHttp\Psr7\Uri($url), new \GuzzleHttp\Psr7\Uri($location));
+            } catch (\InvalidArgumentException $e) {
+                throw new AgentAuthException('discovery_failed', "{$label} redirected to an invalid Location.", $status, $e);
+            }
         }
         throw new AgentAuthException('discovery_failed', "{$label} redirected more than " . self::MAX_REDIRECTS . ' times.');
     }
@@ -92,7 +96,7 @@ final class AgentHttp
     {
         $host = rtrim(strtolower(trim($host, '[]')), '.');
         if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+            return !self::isPublicIp($host);
         }
         if (strpos($host, '.') === false) {
             return true;
@@ -103,6 +107,21 @@ final class AgentHttp
             }
         }
         return false;
+    }
+
+    private static function isPublicIp(string $address): bool
+    {
+        $packed = @inet_pton($address);
+        if ($packed === false) {
+            return false;
+        }
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\0", 10) . "\xff\xff") {
+            $address = inet_ntop(substr($packed, 12));
+            if ($address === false) {
+                return false;
+            }
+        }
+        return filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
     }
 
     private function send(string $method, string $url, array $options, string $label, bool $allowPrivateNetworks): ResponseInterface
@@ -131,7 +150,7 @@ final class AgentHttp
                 throw new AgentAuthException('host_resolution_failed', "Could not resolve the public address for {$label}.");
             }
             foreach ($addresses as $resolvedAddress) {
-                if (filter_var($resolvedAddress, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                if (!self::isPublicIp($resolvedAddress)) {
                     throw new AgentAuthException('private_network_blocked', "{$label} resolves to a private or reserved address.");
                 }
             }

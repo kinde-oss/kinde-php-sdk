@@ -3,7 +3,8 @@
 use Illuminate\Support\Facades\Route;
 use Kinde\KindeSDK\Frameworks\Laravel\Controllers\KindeAuthController;
 
-Route::group(['prefix' => 'auth', 'as' => 'kinde.'], function () {
+// The web group is required so the session written by the callback persists.
+Route::group(['prefix' => 'auth', 'as' => 'kinde.', 'middleware' => 'web'], function () {
     // Login routes
     Route::get('/login', [KindeAuthController::class, 'login'])->name('login');
     Route::get('/register', [KindeAuthController::class, 'register'])->name('register');

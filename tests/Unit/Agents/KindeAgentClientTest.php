@@ -389,6 +389,60 @@ class KindeAgentClientTest extends TestCase
         $this->assertSame([], $this->history);
     }
 
+    public function testIpv4MappedIpv6AddressesUseIpv4NetworkPolicy(): void
+    {
+        foreach (['::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:10.0.0.5', '::ffff:169.254.1.1'] as $address) {
+            $transport = new AgentHttp(
+                $this->http([]),
+                10.0,
+                static function (string $host) use ($address): array { return [$address]; }
+            );
+            foreach (['https://[' . $address . ']/document', 'https://metadata.example.test/document'] as $url) {
+                try {
+                    $transport->getJson($url, 'metadata');
+                    $this->fail('private mapped IPv6 address accepted');
+                } catch (AgentAuthException $e) {
+                    $this->assertSame('private_network_blocked', $e->getErrorCode());
+                }
+            }
+        }
+
+        $transport = new AgentHttp(
+            $this->http([self::json(['ok' => true]), self::json(['ok' => true])]),
+            10.0,
+            static function (string $host): array { return ['::ffff:8.8.8.8']; }
+        );
+        [$literalStatus] = $transport->getJson('https://[::ffff:808:808]/document', 'metadata');
+        [$dnsStatus] = $transport->getJson('https://metadata.example.test/document', 'metadata');
+        $this->assertSame(200, $literalStatus);
+        $this->assertSame(200, $dnsStatus);
+        $this->assertCount(2, $this->history);
+    }
+
+    public function testMalformedRedirectIsAHandledDiscoveryFailure(): void
+    {
+        $transport = new AgentHttp($this->http([new Response(302, ['Location' => 'http://:80'])]));
+        try {
+            $transport->getJson('https://metadata.example.test/document', 'metadata', true);
+            $this->fail('malformed redirect accepted');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('discovery_failed', $e->getErrorCode());
+            $this->assertInstanceOf(\InvalidArgumentException::class, $e->getPrevious());
+        }
+    }
+
+    public function testDiscoveryFallsBackAfterMalformedRedirect(): void
+    {
+        $oauth = new AgentOAuth($this->http([
+            new Response(302, ['Location' => 'http://:80']),
+            self::json(['resource' => 'https://api.example.com', 'authorization_servers' => [self::ISSUER]]),
+            self::serverMetadata(),
+        ]), true);
+
+        $discovery = $oauth->discoverFromResource('https://api.example.com/mcp');
+        $this->assertSame('https://api.example.com/.well-known/oauth-protected-resource', $discovery['resource_metadata_url']);
+    }
+
     public function testPublicDnsAddressIsPinnedAndResponseIsBounded(): void
     {
         if (!defined('CURLOPT_RESOLVE')) {

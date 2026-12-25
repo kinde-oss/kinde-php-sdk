@@ -86,7 +86,6 @@ class KindeServiceProvider extends ServiceProvider
         ], 'kinde-config');
 
         $this->loadRoutesFrom(__DIR__.'/../../../routes/auth.php');
-        $this->loadViewsFrom(__DIR__.'/../../../resources/views', 'kinde');
 
         $this->app['router']->aliasMiddleware('kinde.agent', KindeAgentAuthMiddleware::class);
         $this->registerAgentMetadataRoute();
