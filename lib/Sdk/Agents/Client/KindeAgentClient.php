@@ -23,6 +23,8 @@ final class KindeAgentClient
     private AgentOAuth $oauth;
     /** @var array<string, mixed>|null */
     private ?array $discovery = null;
+    private ?TokenSet $unsavedRefresh = null;
+    private ?string $refreshSource = null;
 
     public function __construct(KindeAgentClientOptions $options, AgentStore $store, ?ClientInterface $http = null)
     {
@@ -91,6 +93,8 @@ final class KindeAgentClient
                 throw $e;
             }
             $this->saveTokens($tokens);
+            $this->unsavedRefresh = null;
+            $this->refreshSource = null;
             return $tokens;
         });
     }
@@ -106,17 +110,19 @@ final class KindeAgentClient
     {
         return $this->store->withLock($this->key('lock'), function () use ($forceRefresh): ?string {
             // Reload while locked so concurrent refreshes use the latest rotated refresh token.
-            $tokens = $this->getTokens();
+            $recovered = $this->recoverUnsavedRefresh();
+            $tokens = $this->readTokens();
             if ($tokens === null) {
                 return null;
             }
-            if (!$forceRefresh && !$tokens->isExpired(60)) {
+            if ((!$forceRefresh || $recovered) && !$tokens->isExpired(60)) {
                 return $tokens->accessToken;
             }
             if ($tokens->refreshToken === null) {
                 $this->store->remove($this->key('tokens'));
                 return null;
             }
+            $source = $this->store->get($this->key('tokens'));
             try {
                 $refreshed = $this->oauth->refresh(
                     (string) $this->discover()['token_endpoint'],
@@ -131,12 +137,24 @@ final class KindeAgentClient
                 }
                 throw $e;
             }
+            $this->unsavedRefresh = $refreshed;
+            $this->refreshSource = $source;
             $this->saveTokens($refreshed);
+            $this->unsavedRefresh = null;
+            $this->refreshSource = null;
             return $refreshed->accessToken;
         });
     }
 
     public function getTokens(): ?TokenSet
+    {
+        return $this->store->withLock($this->key('lock'), function (): ?TokenSet {
+            $this->recoverUnsavedRefresh();
+            return $this->readTokens();
+        });
+    }
+
+    private function readTokens(): ?TokenSet
     {
         $stored = json_decode((string) $this->store->get($this->key('tokens')), true);
         if (!is_array($stored)) {
@@ -159,8 +177,13 @@ final class KindeAgentClient
     public function disconnect(bool $forget = false): ?TokenSet
     {
         $tokens = $this->store->withLock($this->key('lock'), function () use ($forget): ?TokenSet {
-            $tokens = $this->getTokens();
+            $source = $this->store->get($this->key('tokens'));
+            $tokens = $this->unsavedRefresh !== null && $source === $this->refreshSource
+                ? $this->unsavedRefresh
+                : $this->readTokens();
             $this->store->remove($this->key('tokens'));
+            $this->unsavedRefresh = null;
+            $this->refreshSource = null;
             $this->store->remove($this->key('pending'));
             if ($forget) {
                 $this->store->withLock($this->registrationKey(), function (): void {
@@ -225,6 +248,22 @@ final class KindeAgentClient
     private function saveTokens(TokenSet $tokens): void
     {
         $this->store->set($this->key('tokens'), (string) json_encode($tokens->toArray()));
+    }
+
+    private function recoverUnsavedRefresh(): bool
+    {
+        if ($this->unsavedRefresh === null) {
+            return false;
+        }
+        $stored = $this->store->get($this->key('tokens'));
+        $recovered = $stored === (string) json_encode($this->unsavedRefresh->toArray());
+        if ($stored === $this->refreshSource) {
+            $this->saveTokens($this->unsavedRefresh);
+            $recovered = true;
+        }
+        $this->unsavedRefresh = null;
+        $this->refreshSource = null;
+        return $recovered;
     }
 
     // invalid_client means the stored registration expired or was removed; dropping it makes the

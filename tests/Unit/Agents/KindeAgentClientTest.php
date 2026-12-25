@@ -25,6 +25,8 @@ class KindeAgentClientTest extends TestCase
     {
         $this->store = new class () implements AgentStore {
             public array $data = [];
+            public bool $failTokenWrites = false;
+            public bool $failAfterTokenWrite = false;
 
             public function get(string $key): ?string
             {
@@ -33,7 +35,13 @@ class KindeAgentClientTest extends TestCase
 
             public function set(string $key, string $value): void
             {
+                if ($this->failTokenWrites && strpos($key, 'kinde-agent:tokens:') === 0) {
+                    throw new \RuntimeException('Token storage unavailable');
+                }
                 $this->data[$key] = $value;
+                if ($this->failAfterTokenWrite && strpos($key, 'kinde-agent:tokens:') === 0) {
+                    throw new \RuntimeException('Token storage unavailable');
+                }
             }
 
             public function remove(string $key): void
@@ -313,6 +321,116 @@ class KindeAgentClientTest extends TestCase
         $this->assertSame('read', $tokens->scope);
         $tokens = $oauth->refresh('https://acme.kinde.com/token', $tokens, null, ['read']);
         $this->assertSame('write', $tokens->scope);
+    }
+
+    public function testRefreshRetriesFailedTokenPersistenceWithoutAnotherRefresh(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(),
+            self::tokens(),
+            self::tokens(['access_token' => 'at-2', 'refresh_token' => 'rt-2']),
+        ], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+        $this->store->failTokenWrites = true;
+        try {
+            $client->getAccessToken(true);
+            $this->fail('failed token save was not reported');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Token storage unavailable', $e->getMessage());
+        }
+        try {
+            $client->getTokens();
+            $this->fail('failed token retry was not reported');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Token storage unavailable', $e->getMessage());
+        }
+
+        $this->store->failTokenWrites = false;
+        $this->assertSame('at-2', $client->getAccessToken(true));
+        $this->assertSame('rt-2', $client->getTokens()->refreshToken);
+        $this->assertSame('at-2', $client->getAccessToken());
+        $this->assertCount(3, $this->history);
+    }
+
+    public function testPendingRefreshDoesNotOverwriteNewerOrRemovedSession(): void
+    {
+        foreach (['newer', 'removed'] as $change) {
+            $this->setUp();
+            $client = $this->client([
+                self::serverMetadata(),
+                self::tokens(),
+                self::tokens(['access_token' => 'at-2', 'refresh_token' => 'rt-2']),
+            ], ['cimd_client_id' => self::CIMD]);
+            $this->signIn($client);
+            $this->store->failTokenWrites = true;
+            try {
+                $client->getAccessToken(true);
+                $this->fail('failed token save was not reported');
+            } catch (\RuntimeException $e) {
+                $this->assertSame('Token storage unavailable', $e->getMessage());
+            }
+
+            foreach ($this->store->data as $key => $value) {
+                if (strpos($key, 'kinde-agent:tokens:') === 0) {
+                    if ($change === 'removed') {
+                        unset($this->store->data[$key]);
+                    } else {
+                        $record = json_decode($value, true);
+                        $record['accessToken'] = 'at-newer';
+                        $record['refreshToken'] = 'rt-newer';
+                        $this->store->data[$key] = (string) json_encode($record);
+                    }
+                }
+            }
+            $this->store->failTokenWrites = false;
+            $tokens = $client->getTokens();
+            $this->assertSame($change === 'newer' ? 'rt-newer' : null, $tokens === null ? null : $tokens->refreshToken);
+            $this->assertCount(3, $this->history);
+        }
+    }
+
+    public function testRefreshRecoveryRecognizesAWriteThatSucceededBeforeAnError(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(),
+            self::tokens(),
+            self::tokens(['access_token' => 'at-2', 'refresh_token' => 'rt-2']),
+        ], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+        $this->store->failAfterTokenWrite = true;
+        try {
+            $client->getAccessToken(true);
+            $this->fail('failed token save was not reported');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Token storage unavailable', $e->getMessage());
+        }
+
+        $this->assertSame('at-2', $client->getAccessToken(true));
+        $this->assertSame('rt-2', $client->getTokens()->refreshToken);
+        $this->assertCount(3, $this->history);
+    }
+
+    public function testDisconnectRevokesPendingRefreshWithoutPersistingIt(): void
+    {
+        $client = $this->client([
+            self::serverMetadata(),
+            self::tokens(),
+            self::tokens(['access_token' => 'at-2', 'refresh_token' => 'rt-2']),
+            new Response(503),
+        ], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+        $this->store->failTokenWrites = true;
+        try {
+            $client->getAccessToken(true);
+            $this->fail('failed token save was not reported');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('Token storage unavailable', $e->getMessage());
+        }
+
+        $unrevoked = $client->disconnect();
+        $this->assertSame('rt-2', $unrevoked->refreshToken);
+        $this->assertSame('rt-2', $this->sentForm(3)['token']);
+        $this->assertNull($client->getTokens());
     }
 
     public function testDisconnectRevokesTheRefreshTokenAndClearsTokens(): void
