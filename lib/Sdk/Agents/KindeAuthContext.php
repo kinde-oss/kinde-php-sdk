@@ -163,12 +163,13 @@ final class KindeAuthContext
     }
 
     /**
-     * @return string[] From the space-delimited "scope" claim, falling back to the "scp" array.
+     * @return string[] From "scope" when present, otherwise from "scp".
      */
     public function getScopes(): array
     {
-        $scopes = self::spaceDelimited($this->claims['scope'] ?? null);
-        return $scopes !== [] ? $scopes : self::spaceDelimited($this->claims['scp'] ?? null);
+        return array_key_exists('scope', $this->claims)
+            ? self::spaceDelimited($this->claims['scope'])
+            : self::spaceDelimited($this->claims['scp'] ?? null);
     }
 
     /**

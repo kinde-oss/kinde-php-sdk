@@ -63,6 +63,22 @@ class KindeAgentAuthTest extends TestCase
         $this->assertSame($token, $context->getToken());
     }
 
+    public function testIntrospectionScopeOverridesJwtScpEvenWhenEmpty(): void
+    {
+        $token = self::token(['scp' => ['read:docs']]);
+        $response = ['active' => true, 'aud' => ['https://api.example.com/mcp']];
+        foreach (['', '   ', null] as $scope) {
+            $auth = $this->auth([self::json($response + ['scope' => $scope])]);
+            $context = $auth->verifyAuthorizationHeader('Bearer ' . $token, ['read:docs']);
+            $this->assertSame(KindeAuthContext::INSUFFICIENT_SCOPE, $context->getFailureKind());
+        }
+
+        $auth = $this->auth([self::json($response)]);
+        $context = $auth->verifyAuthorizationHeader('Bearer ' . $token, ['read:docs']);
+        $this->assertTrue($context->isAuthenticated());
+        $this->assertSame(['read:docs'], $context->getScopes());
+    }
+
     public function testInactiveTokenIsInvalid(): void
     {
         $auth = $this->auth([self::json(['active' => false])]);

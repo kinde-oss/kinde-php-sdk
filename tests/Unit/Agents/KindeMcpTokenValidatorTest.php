@@ -52,6 +52,15 @@ class KindeMcpTokenValidatorTest extends TestCase
         $this->assertTrue(KindeAuthContext::fromClaims($result->getAccessToken()->getClaims())->hasPermission('read:docs'));
     }
 
+    public function testExplicitEmptyIntrospectionScopeDoesNotExposeJwtScp(): void
+    {
+        $token = self::token(['scp' => ['read:docs']]);
+        $result = $this->validator([self::json(['active' => true, 'aud' => ['https://api.example.com/mcp'], 'scope' => ''])])->validate($token);
+
+        $this->assertTrue($result->isAllowed());
+        $this->assertSame([], $result->getAccessToken()->getScopes());
+    }
+
     public function testMetadataMatchesTheCore(): void
     {
         $auth = new KindeAgentAuth(new KindeAgentAuthOptions('https://acme.kinde.com', 'agent-app', 'https://api.example.com/mcp', 'secret'));
