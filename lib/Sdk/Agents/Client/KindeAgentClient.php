@@ -150,13 +150,12 @@ final class KindeAgentClient
     }
 
     /**
-     * Revokes this session's tokens where the server supports it (on Kinde, revoking the refresh
-     * token also kills the access token) and forgets them. The tokens are forgotten even if
-     * revocation fails, since RFC 7009 gives the client nothing to act on.
+     * Clears the local session and attempts remote revocation. Returns the token set if revocation
+     * could not be completed, so the caller can securely retain it for retry; otherwise returns null.
      *
      * @param bool $forget Also drop the dynamic client registration, so the next sign-in registers anew
      */
-    public function disconnect(bool $forget = false): void
+    public function disconnect(bool $forget = false): ?TokenSet
     {
         $tokens = $this->store->withLock($this->key('lock'), function () use ($forget): ?TokenSet {
             $tokens = $this->getTokens();
@@ -170,16 +169,15 @@ final class KindeAgentClient
             return $tokens;
         });
         if ($tokens === null) {
-            return;
+            return null;
         }
         try {
             $metadata = $this->discover();
-            if (!empty($metadata['revocation_endpoint'])) {
-                $this->oauth->revoke($metadata, $tokens);
-            }
+            $this->oauth->revoke($metadata, $tokens);
         } catch (AgentAuthException $e) {
-            // Local state is already cleared; nothing else to do.
+            return $tokens;
         }
+        return null;
     }
 
     /**
@@ -259,7 +257,14 @@ final class KindeAgentClient
     private function key(string $name): string
     {
         return 'kinde-agent:' . $name . ':' . sha1(
-            $this->issuer() . "\n" . ($this->options->resourceUrl ?? '') . "\n" . $this->options->sessionKey
+            serialize([
+                $this->issuer(),
+                $this->options->resourceUrl,
+                $this->options->sessionKey,
+                $this->options->cimdClientId,
+                $this->options->clientId,
+                $this->options->redirectUri,
+            ])
         );
     }
 }

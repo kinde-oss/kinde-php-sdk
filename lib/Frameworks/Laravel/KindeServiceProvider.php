@@ -114,14 +114,14 @@ class KindeServiceProvider extends ServiceProvider
                 $routes['/.well-known/oauth-authorization-server'] = 'authorizationServer';
             }
             foreach ($routes as $path => $action) {
-                Route::get($path, [KindeAgentMetadataController::class, $action]);
-                Route::options($path, [KindeAgentMetadataController::class, 'preflight']);
+                Route::get(rawurldecode($path), [KindeAgentMetadataController::class, $action]);
+                Route::options(rawurldecode($path), [KindeAgentMetadataController::class, 'preflight']);
             }
         }
 
         $clientId = $agents['client_metadata']['client_id'] ?? null;
         if (!empty($clientId)) {
-            Route::get((string) parse_url($clientId, PHP_URL_PATH), [KindeAgentMetadataController::class, 'clientMetadata']);
+            Route::get(rawurldecode((string) parse_url($clientId, PHP_URL_PATH)), [KindeAgentMetadataController::class, 'clientMetadata']);
         }
     }
 

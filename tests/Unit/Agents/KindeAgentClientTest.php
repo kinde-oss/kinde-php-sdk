@@ -272,10 +272,12 @@ class KindeAgentClientTest extends TestCase
         $client = $this->client([self::serverMetadata(), self::tokens(), new Response(503)], ['cimd_client_id' => self::CIMD]);
         $this->signIn($client);
 
-        $client->disconnect();
+        $unrevoked = $client->disconnect();
 
         $this->assertSame(self::ISSUER . '/revoke', $this->sentUrl(2));
         $this->assertSame(['token' => 'rt-1', 'token_type_hint' => 'refresh_token', 'client_id' => self::CIMD], $this->sentForm(2));
+        $this->assertSame('rt-1', $unrevoked->refreshToken);
+        $this->assertSame(self::CIMD, $unrevoked->clientId);
         $this->assertNull($client->getTokens());
     }
 
@@ -285,9 +287,43 @@ class KindeAgentClientTest extends TestCase
         $this->signIn($client);
         $client = $this->client([new Response(503)], ['cimd_client_id' => self::CIMD]);
 
-        $client->disconnect();
+        $unrevoked = $client->disconnect();
 
+        $this->assertSame('rt-1', $unrevoked->refreshToken);
         $this->assertNull($client->getTokens());
+    }
+
+    public function testDisconnectReturnsNullAfterSuccessfulRevocation(): void
+    {
+        $client = $this->client([self::serverMetadata(), self::tokens(), new Response(200)], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+
+        $this->assertNull($client->disconnect());
+        $this->assertNull($client->getTokens());
+    }
+
+    public function testDisconnectReturnsTokensWhenRevocationIsUnsupported(): void
+    {
+        $client = $this->client([self::serverMetadata(['revocation_endpoint' => null]), self::tokens()], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($client);
+
+        $unrevoked = $client->disconnect();
+        $this->assertSame('rt-1', $unrevoked->refreshToken);
+        $this->assertNull($client->getTokens());
+    }
+
+    public function testSessionsAreIsolatedByConfiguredClient(): void
+    {
+        $first = $this->client([self::serverMetadata(), self::tokens()], ['cimd_client_id' => self::CIMD]);
+        $this->signIn($first);
+        $second = $this->client([], ['cimd_client_id' => 'https://other.example.com/client.json']);
+        $third = $this->client([], ['client_id' => 'another-client', 'client_secret' => 'secret']);
+
+        $this->assertSame('at-1', $first->getAccessToken());
+        $this->assertNull($second->getAccessToken());
+        $this->assertNull($third->getAccessToken());
+        $this->assertNull($second->disconnect());
+        $this->assertSame('at-1', $first->getAccessToken());
     }
 
     public function testClientMetadataDocumentRules(): void

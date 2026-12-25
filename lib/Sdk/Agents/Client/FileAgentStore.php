@@ -38,7 +38,7 @@ final class FileAgentStore implements AgentStore
             throw new \RuntimeException("Could not write to the agent store directory {$this->directory}.");
         }
         chmod($temporary, 0600);
-        if (file_put_contents($temporary, $value) === false || !rename($temporary, $path)) {
+        if (file_put_contents($temporary, $value) !== strlen($value) || !rename($temporary, $path)) {
             @unlink($temporary);
             throw new \RuntimeException("Could not write {$path}.");
         }

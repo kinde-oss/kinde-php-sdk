@@ -257,18 +257,20 @@ Let AI agents (Claude, ChatGPT, your own) call your API or MCP server on a user'
 **In Kinde:** create an application of type **AI agents and MCP** and set its **Resource URL** to the exact URL agents call, for example `https://api.example.com/mcp`. To accept CIMD agents, add their bare domains (up to 10, such as `claude.ai`) to **Trusted agent hosts**. This application has no callback URLs, and it is separate from the application your users sign in to. DCR requires the `dcr_application` feature for your business.
 
 ```bash
-KINDE_DOMAIN=https://example.kinde.com
-KINDE_AGENTS_CLIENT_ID=<AI agents and MCP application client ID>
-KINDE_AGENTS_CLIENT_SECRET=<its client secret>
-KINDE_AGENTS_RESOURCE_URL=https://api.example.com/mcp
-KINDE_AGENTS_VERIFICATION=introspection   # or jwt, or jwt+introspection
-KINDE_AGENTS_SCOPES=                      # optional scopes to advertise (offline, profile, email)
-KINDE_AGENTS_RESOURCE_NAME=               # optional display name
+export KINDE_DOMAIN=https://example.kinde.com
+export KINDE_AGENTS_CLIENT_ID='your-agent-client-id'
+export KINDE_AGENTS_CLIENT_SECRET='your-agent-client-secret'
+export KINDE_AGENTS_RESOURCE_URL=https://api.example.com/mcp
+export KINDE_AGENTS_VERIFICATION=introspection   # or jwt, or jwt+introspection
+export KINDE_AGENTS_SCOPES=                      # optional scopes to advertise (offline, profile, email)
+export KINDE_AGENTS_RESOURCE_NAME=               # optional display name
 ```
+
+For PHP-FPM or another managed server, configure the same variables in the server's environment.
 
 #### Protecting an API or MCP server
 
-`KindeAgentAuth` verifies the token's issuer, audience (your Resource URL), expiry and signature or introspection result, and answers with the challenge agents need to find Kinde. Don't use `Utils::parseJWT()` for agent tokens: it doesn't check the issuer or audience.
+`KindeAgentAuth` checks the audience (your Resource URL) and expiry, and answers with the challenge agents need to find Kinde. JWT modes verify the issuer and signature locally; introspection mode relies on the configured Kinde endpoint to validate the token. Don't use `Utils::parseJWT()` for agent tokens: it doesn't check the issuer or audience.
 
 ```php
 use Kinde\KindeSDK\Sdk\Agents\KindeAgentAuth;
@@ -369,6 +371,8 @@ $middleware = [
 Check permissions inside each tool, and answer with a tool error rather than an authorization failure:
 
 ```php
+use Kinde\KindeSDK\Sdk\Agents\KindeAuthContext;
+
 $kinde = KindeAuthContext::fromClaims($context->getAccessToken()->getClaims());
 if (!$kinde->hasPermission('read:docs')) {
     return new CallToolResult([new TextContent("You don't have permission to read docs.")], true);
@@ -407,7 +411,8 @@ if ($path === '/callback') {
 }
 
 if ($path === '/logout') {
-    $client->disconnect(); // revoke and forget tokens and any pending callback
+    $unrevoked = $client->disconnect(); // clears local tokens and any pending callback
+    // If non-null, securely retain $unrevoked for a remote revocation retry.
     exit;
 }
 
@@ -416,6 +421,8 @@ $token = $client->getAccessToken(); // refreshed when needed; null means sign in
 
 - **CIMD.** Serve the document at `cimd_client_id`, on a host in the application's Trusted agent hosts, with `ClientMetadataDocument::build($clientId, $clientName, $redirectUris)` and `ClientMetadataDocument::RESPONSE_HEADERS`. Laravel serves it from `kinde.agents.client_metadata`, Symfony has `KindeClientMetadataController`, and CodeIgniter has `KindeAgentMetadataController::clientMetadata` (from `KINDE_AGENTS_CLIENT_METADATA_URL`, `KINDE_AGENTS_CLIENT_NAME` and `KINDE_AGENTS_REDIRECT_URIS`). Redirect URIs must be https on the document's host, or http loopback.
 - **DCR.** Without `cimd_client_id` or `client_id`, the client registers itself and stores the registration. Kinde registrations expire after 30 days; the client registers again before then, and when Kinde rejects the client.
+- **Session isolation.** Session keys also include the configured client identity and redirect URI. Changing these settings starts a new session; previously stored sessions using the older key format will require sign-in again.
+- **Logout.** Remote revocation is best effort. A non-null return from `disconnect()` is the token set that could not be revoked; protect it like a credential and retry with `AgentOAuth::revoke()` and fresh authorization-server metadata. A null return means no token needed revocation or the revocation endpoint accepted the request. An interruption before `disconnect()` returns cannot provide this handoff.
 - **Network policy.** Outbound discovery, registration, token and revocation requests reject private or reserved addresses by default and pin validated DNS results using cURL. The default transport bypasses proxies in this mode. If supplying a custom HTTP client, it must honor Guzzle's cURL, proxy and sink options to preserve these protections. Set `allow_private_networks` to `true` only when your configured endpoints intentionally use private networks; this disables private-network protection.
 - **Scopes.** Kinde accepts `offline`, `profile` and `email`. `openid` is refused: agent tokens are access tokens only.
 - **Starting from the resource.** `AgentOAuth::discoverFromResource()` follows a 401 `WWW-Authenticate` challenge or the protected resource metadata to the authorization server. `AgentOAuth` also exposes each step (`register`, `createAuthorizationRequest`, `exchangeCode`, `refresh`, `revoke`) for stateless use.
