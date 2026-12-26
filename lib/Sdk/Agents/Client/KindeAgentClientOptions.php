@@ -7,10 +7,10 @@ use InvalidArgumentException;
 /**
  * Configuration for an agent that signs users in to a Kinde "AI agents and MCP" application.
  *
- * Keys: domain, agent_application_id and redirect_uri (required); cimd_client_id (the https URL
+ * Keys: domain, agent_application_id, redirect_uri and session_key (required); cimd_client_id (the https URL
  * of the agent's Client ID Metadata Document, preferred); client_id and client_secret (a
  * pre-registered client); resource_url; scopes; client_name (used for dynamic registration);
- * session_key (separates the tokens of different users); allow_private_networks.
+ * allow_private_networks. The session_key must identify the application's user or session.
  */
 final class KindeAgentClientOptions
 {
@@ -46,7 +46,8 @@ final class KindeAgentClientOptions
         $this->resourceUrl = $optional('resource_url');
         $this->scopes = AgentOAuth::normalizeScopes($config['scopes'] ?? []);
         $this->clientName = $optional('client_name') ?? 'Kinde PHP agent';
-        $this->sessionKey = $optional('session_key') ?? 'default';
+        $this->sessionKey = isset($config['session_key']) && is_string($config['session_key'])
+            ? trim($config['session_key']) : '';
         $this->allowPrivateNetworks = (bool) ($config['allow_private_networks'] ?? false);
 
         $this->validate();
@@ -65,6 +66,9 @@ final class KindeAgentClientOptions
         }
         if ($this->redirectUri === '') {
             $problems[] = 'redirect_uri is required.';
+        }
+        if ($this->sessionKey === '') {
+            $problems[] = 'session_key is required and must be a non-empty string unique to the user or session.';
         }
         if ($this->resourceUrl !== null && empty(parse_url($this->resourceUrl, PHP_URL_HOST))) {
             $problems[] = "resource_url must be an absolute URL, but was '{$this->resourceUrl}'.";

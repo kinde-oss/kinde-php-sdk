@@ -69,6 +69,7 @@ final class KindeAgentClient
      * Completes sign-in from the redirect_uri's query parameters and stores the tokens.
      *
      * @param array<string, mixed> $params
+     * @throws TokenStorageException If issued tokens could not be reliably stored
      */
     public function handleCallback(array $params): TokenSet
     {
@@ -92,7 +93,11 @@ final class KindeAgentClient
                 $this->forgetRejectedRegistration($e, $request->clientId);
                 throw $e;
             }
-            $this->saveTokens($tokens);
+            try {
+                $this->saveTokens($tokens);
+            } catch (\Throwable $e) {
+                throw new TokenStorageException($tokens, $e);
+            }
             $this->unsavedRefresh = null;
             $this->refreshSource = null;
             return $tokens;

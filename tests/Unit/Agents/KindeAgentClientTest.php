@@ -11,6 +11,7 @@ use Kinde\KindeSDK\Sdk\Agents\Client\ClientMetadataDocument;
 use Kinde\KindeSDK\Sdk\Agents\Client\FileAgentStore;
 use Kinde\KindeSDK\Sdk\Agents\Client\KindeAgentClient;
 use Kinde\KindeSDK\Sdk\Agents\Client\KindeAgentClientOptions;
+use Kinde\KindeSDK\Sdk\Agents\Client\TokenStorageException;
 use PHPUnit\Framework\TestCase;
 
 class KindeAgentClientTest extends TestCase
@@ -90,6 +91,7 @@ class KindeAgentClientTest extends TestCase
             'agent_application_id' => 'agent-app',
             'redirect_uri' => 'http://127.0.0.1:8765/callback',
             'resource_url' => 'https://api.example.com/mcp',
+            'session_key' => 'test-user',
             'allow_private_networks' => true,
         ]), $this->store, $this->http($responses));
     }
@@ -98,6 +100,71 @@ class KindeAgentClientTest extends TestCase
     {
         $request = $client->createAuthorizationRequest();
         $client->handleCallback(['state' => $request->state, 'code' => 'code-1']);
+    }
+
+    public function testSessionKeyMustBeExplicitNonEmptyString(): void
+    {
+        $config = [
+            'domain' => 'https://acme.kinde.com',
+            'agent_application_id' => 'agent-app',
+            'redirect_uri' => 'http://127.0.0.1:8765/callback',
+        ];
+        foreach ([[], ['session_key' => null], ['session_key' => ' '], ['session_key' => 42], ['session_key' => []]] as $extra) {
+            try {
+                new KindeAgentClientOptions($extra + $config);
+                $this->fail('Invalid session key accepted');
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString('session_key is required', $e->getMessage());
+            }
+        }
+        $this->assertSame('0', (new KindeAgentClientOptions(['session_key' => '0'] + $config))->sessionKey);
+    }
+
+    public function testCallbackStorageFailureExposesIssuedTokensWithoutAllowingReplay(): void
+    {
+        foreach (['failTokenWrites', 'failAfterTokenWrite'] as $failure) {
+            $this->setUp();
+            $client = $this->client([self::serverMetadata(), self::tokens()], ['cimd_client_id' => self::CIMD]);
+            $request = $client->createAuthorizationRequest();
+            $this->store->$failure = true;
+            try {
+                $client->handleCallback(['state' => $request->state, 'code' => 'code-1']);
+                $this->fail('Token write failure was not reported');
+            } catch (TokenStorageException $e) {
+                $this->assertSame('at-1', $e->getTokens()->accessToken);
+                $this->assertSame('rt-1', $e->getTokens()->refreshToken);
+                $this->assertSame('Token storage unavailable', $e->getPrevious()->getMessage());
+            }
+            $this->store->$failure = false;
+            $stored = $client->getTokens();
+            $this->assertSame($failure === 'failAfterTokenWrite' ? 'at-1' : null, $stored === null ? null : $stored->accessToken);
+            try {
+                $client->handleCallback(['state' => $request->state, 'code' => 'code-1']);
+                $this->fail('Callback replay accepted');
+            } catch (AgentAuthException $e) {
+                $this->assertSame('invalid_state', $e->getErrorCode());
+            }
+            $this->assertCount(2, $this->history);
+        }
+    }
+
+    public function testDifferentSessionKeysIsolateTokensAndPendingCallbacks(): void
+    {
+        $first = $this->client([self::serverMetadata(), self::tokens(), self::tokens(['access_token' => 'at-2'])], ['cimd_client_id' => self::CIMD, 'session_key' => 'user-a']);
+        $this->signIn($first);
+        $request = $first->createAuthorizationRequest();
+        $second = $this->client([], ['cimd_client_id' => self::CIMD, 'session_key' => 'user-b']);
+
+        $this->assertNull($second->getAccessToken());
+        $this->assertNull($second->disconnect());
+        try {
+            $second->handleCallback(['state' => $request->state, 'code' => 'code-1']);
+            $this->fail('Another session accepted the callback');
+        } catch (AgentAuthException $e) {
+            $this->assertSame('invalid_state', $e->getErrorCode());
+        }
+        $this->assertSame('at-1', $first->getAccessToken());
+        $this->assertSame('at-2', $first->handleCallback(['state' => $request->state, 'code' => 'code-2'])->accessToken);
     }
 
     public function testParsesBearerChallengeAmongOthersWithQuotedCommas(): void

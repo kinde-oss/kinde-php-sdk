@@ -383,6 +383,10 @@ if (!$kinde->hasPermission('read:docs')) {
 
 `KindeAgentClient` signs a user in to a Kinde AI agents and MCP application with the authorization code flow and PKCE, and keeps the tokens fresh in an `AgentStore` (`FileAgentStore`, or your own backed by a database or cache). Custom stores must implement `withLock()` using a cross-process/shared lock so concurrent refresh, callback and disconnect operations remain atomic.
 
+`session_key` is required. Supply a stable, non-empty string derived from the authenticated application user or session, and use it consistently for login, callback, token access and logout. Never share it between users sharing a store; a single-user CLI may explicitly choose a fixed key. Existing integrations that omitted it must set one before upgrading.
+
+If `handleCallback()` receives tokens but their storage fails, it throws `TokenStorageException`. Its `getTokens()` returns the issued credentials for secure retention or revocation; the original error is available through `getPrevious()`. Treat the exception itself as sensitive and do not log or serialize its credentials. The write may have succeeded before reporting an error, so check the stored session before revoking. The callback remains single-use and cannot be retried.
+
 If saving refreshed tokens fails, the error is propagated. The same client instance retains the replacement in memory and retries the save on its next `getTokens()` or `getAccessToken()` call, unless the stored session changed. This does not survive process termination or transfer to another worker; if the rotated token is lost, the user may need to authorize again.
 
 ```php
